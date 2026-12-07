@@ -4,11 +4,40 @@ import { useProject } from '../context/ProjectContext';
 import { useNotification } from '../context/NotificationContext';
 import { useLogistics } from '../context/LogisticsContext'; // Added
 import { Department, LogisticsRequest, LogisticsType } from '../types';
-import { Truck, ChevronLeft, ChevronRight, Plus, X, Calendar, MapPin, Clock, FileText, User, ChevronDown, ChevronRight as ChevronRightIcon, Package, AlertTriangle, Check } from 'lucide-react';
+import { Truck, ChevronLeft, ChevronRight, Plus, X, Calendar, CalendarPlus, MapPin, Clock, FileText, User, ChevronDown, ChevronRight as ChevronRightIcon, Package, AlertTriangle, Check, Download, ExternalLink, Share2, RefreshCw, CheckCircle2, Unlink, KeyRound } from 'lucide-react';
+import toast from 'react-hot-toast';
+import {
+    GOOGLE_CALENDAR_IMPORT_URL,
+    buildGoogleCalendarUrl,
+    downloadLogisticsIcs,
+    getLogisticsTypeLabel
+} from '../utils/calendarExport';
+import {
+    getGoogleClientId,
+    hasEnvGoogleClientId,
+    setStoredGoogleClientId
+} from '../services/googleCalendarService';
 
 export const LogisticsWidget: React.FC = () => {
     const { project, updateProjectDetails, user, currentDept, setCurrentDept } = useProject();
-    const { logistics, addLogisticsRequest, deleteLogisticsRequest } = useLogistics();
+    const {
+        logistics,
+        addLogisticsRequest,
+        deleteLogisticsRequest,
+        gcalSyncEnabled,
+        gcalConnected,
+        gcalNeedsReconnect,
+        gcalSyncing,
+        gcalLastSyncAt,
+        gcalSyncedCount,
+        gcalCalendarId,
+        gcalError,
+        gcalScope,
+        setGcalScope,
+        connectAndSyncGoogleCalendar,
+        syncGoogleCalendarNow,
+        disconnectGoogleCalendar,
+    } = useLogistics();
     const { notifications, markAsRead, addNotification } = useNotification(); // Added
 
     // Auto-clear notifications for Production
@@ -28,6 +57,100 @@ export const LogisticsWidget: React.FC = () => {
     const [viewMode, setViewMode] = useState<'OVERVIEW' | 'MY_REQUESTS'>('OVERVIEW');
     const [collapsedWeeks, setCollapsedWeeks] = useState<string[]>([]);
     const [isModalOpen, setIsModalOpen] = useState(false); // New explicit visibility state
+    const [isShareModalOpen, setIsShareModalOpen] = useState(false);
+    const [googleClientIdInput, setGoogleClientIdInput] = useState(() => getGoogleClientId());
+    const [showClientIdEditor, setShowClientIdEditor] = useState(false);
+    const activeGoogleClientId = googleClientIdInput.trim() || getGoogleClientId();
+    const usingEnvClientId = hasEnvGoogleClientId();
+
+    const isProdOrRegie = user?.department === 'PRODUCTION' || user?.department === Department.REGIE;
+    const activeCalendarDept = isProdOrRegie ? currentDept : (user?.department || '');
+    const includeDepartmentInExport = viewMode === 'OVERVIEW' && isProdOrRegie;
+    const activeScopeLabel = viewMode === 'OVERVIEW'
+        ? (isProdOrRegie ? "Toute l'équipe" : (user?.department || 'Mon département'))
+        : activeCalendarDept;
+
+    const activeViewRequests = useMemo(() => {
+        const list = (logistics || []).filter(r => {
+            if (viewMode === 'OVERVIEW') {
+                return isProdOrRegie ? true : r.department === user?.department;
+            }
+            return r.department === activeCalendarDept;
+        });
+
+        return list.slice().sort((a, b) =>
+            `${a.date}T${a.time || '09:00'}`.localeCompare(`${b.date}T${b.time || '09:00'}`)
+        );
+    }, [logistics, viewMode, isProdOrRegie, activeCalendarDept, user?.department]);
+
+    const handleDownloadIcs = () => {
+        const safeProject = (project.name || 'Per-Set').replace(/[^a-zA-Z0-9_-]+/g, '_');
+        const safeScope = activeScopeLabel.replace(/[^a-zA-Z0-9_-]+/g, '_');
+        const downloaded = downloadLogisticsIcs(activeViewRequests, {
+            projectName: project.name,
+            calendarName: `${project.name || 'Per-Set'} - Aller-Retour Matériel (${activeScopeLabel})`,
+            includeDepartment: includeDepartmentInExport,
+            filename: `Aller_Retour_Materiel_${safeProject}_${safeScope}.ics`,
+        });
+
+        if (downloaded) {
+            toast.success(`${activeViewRequests.length} événement(s) exporté(s) (.ics)`);
+        } else {
+            toast.error('Aucun événement à exporter dans cette vue.');
+        }
+    };
+
+    const handleOpenGoogleEvent = (e: React.MouseEvent, req: LogisticsRequest) => {
+        e.stopPropagation();
+        const url = buildGoogleCalendarUrl(req, {
+            projectName: project.name,
+            includeDepartment: includeDepartmentInExport,
+        });
+        window.open(url, '_blank', 'noopener,noreferrer');
+    };
+
+    const handleSaveGoogleClientId = () => {
+        setStoredGoogleClientId(googleClientIdInput);
+        setShowClientIdEditor(false);
+        if (googleClientIdInput.trim()) {
+            toast.success('Client ID Google enregistré.');
+        }
+    };
+
+    const renderGoogleAgendaButton = (hideTextOnMobile = false) => {
+        const buttonStyle = gcalNeedsReconnect
+            ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border-amber-500/40'
+            : (gcalConnected && gcalSyncEnabled)
+                ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/40'
+                : 'bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border-blue-500/30';
+
+        const label = gcalSyncing
+            ? 'Synchro...'
+            : gcalNeedsReconnect
+                ? 'Reconnecter Agenda'
+                : (gcalConnected && gcalSyncEnabled)
+                    ? 'Agenda Synchro'
+                    : 'Google Agenda';
+
+        return (
+            <button
+                onClick={() => setIsShareModalOpen(true)}
+                className={`${buttonStyle} border px-4 py-2 rounded-lg font-medium transition-colors flex items-center gap-2`}
+                title="Synchroniser ou partager sur Google Agenda"
+            >
+                {gcalSyncing ? (
+                    <RefreshCw className="h-4 w-4 animate-spin" />
+                ) : (gcalConnected && gcalSyncEnabled) ? (
+                    <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                ) : gcalNeedsReconnect ? (
+                    <span className="h-2 w-2 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                ) : (
+                    <Share2 className="h-4 w-4" />
+                )}
+                <span className={hideTextOnMobile ? 'hidden md:inline' : ''}>{label}</span>
+            </button>
+        );
+    };
 
     // Handle transport validation: ACCEPT proposed date change → notify Régie
     const handleValidateTransport = async (req: LogisticsRequest) => {
@@ -149,10 +272,12 @@ export const LogisticsWidget: React.FC = () => {
 
     const groupedByWeek = useMemo(() => {
         const groups: Record<string, { label: string, count: number, days: string[] }> = {};
-        const allDates = (logistics || []).map(r => r.date).sort();
-        if (allDates.length === 0) return {};
+        const visibleLogistics = (logistics || []).filter(r =>
+            isProdOrRegie ? true : r.department === user?.department
+        );
+        if (visibleLogistics.length === 0) return {};
 
-        (logistics || []).forEach(r => {
+        visibleLogistics.forEach(r => {
             const d = new Date(r.date);
             const { key, label } = getWeekInfo(d);
 
@@ -167,7 +292,7 @@ export const LogisticsWidget: React.FC = () => {
             if (!groups[key].days.includes(r.date)) groups[key].days.push(r.date);
         });
         return groups;
-    }, [project.logistics, project.shootingStartDate]);
+    }, [logistics, project.shootingStartDate, isProdOrRegie, user?.department]);
 
     const toggleProdDay = (dateStr: string) => {
         setProdExpandedDays(prev => prev.includes(dateStr) ? prev.filter(d => d !== dateStr) : [...prev, dateStr]);
@@ -238,6 +363,7 @@ export const LogisticsWidget: React.FC = () => {
     // Auto-fill Dates when Target Date is selected (for Manual or Simple modes)
     React.useEffect(() => {
         if (!targetDate) return;
+        if (editingRequestId) return; // Preserve existing request date when editing
         if (useFullDuration && isMultiDay) return; // SKIP if using full duration logic
 
         try {
@@ -257,7 +383,7 @@ export const LogisticsWidget: React.FC = () => {
             console.error("Error calculating dates", e);
         }
 
-    }, [targetDate, useFullDuration, isMultiDay]); // Only when targetDate (Use Date) changes
+    }, [targetDate, useFullDuration, isMultiDay, editingRequestId]); // Only when targetDate (Use Date) changes
 
     // Auto-calculate dates based on Linked Location
     React.useEffect(() => {
@@ -357,6 +483,9 @@ export const LogisticsWidget: React.FC = () => {
         setNewDescription(req.description ? req.description.replace(/ \((ALLER|RETOUR|UTILISATION|ENLÈVEMENT|RESTITUTION|Tournage)\)/i, '') : '');
         // Contact removed
         setNewVehicle(req.vehicleType || 'Van');
+        setLinkedLocation(req.linkedLocation || '');
+        setLinkType(req.linkType || 'SHOOTING');
+        setDuration(req.duration || 1);
         // Distance removed
 
         if (req.linkedSequenceId) {
@@ -384,34 +513,31 @@ export const LogisticsWidget: React.FC = () => {
 
         // --- EDIT MODE ---
         if (editingRequestId) {
-            const allRequests = logistics || [];
-            const updatedReqs = allRequests.map(r => {
-                if (r.id === editingRequestId) {
-                    return {
-                        ...r,
-                        linkedLocation: linkedLocation || undefined, // Add linking to update
-                        linkType: linkedLocation ? linkType : undefined,
-                        dayOffset: dayOffset, // Edit mode doesn't recalculate offset yet, simplistic for now
-                        duration: duration,
-                        date: addingToDate!, // Allow changing date
-                        type: newType,
-                        time: newTime || '09:00',
-                        location: newLocation,
-                        description: newDescription,
-                        // Contact removed
-                        vehicleType: newVehicle,
-                        distanceKm: 0,
-                        linkedSequenceId: linkedSequenceId || null,
-                        autoUpdateDates: !!linkedSequenceId
-                    };
-                }
-                return r;
-            });
+            const existingReq = (logistics || []).find(r => r.id === editingRequestId);
+            if (existingReq) {
+                const updatedDate = creationMode === 'DATE'
+                    ? (targetDate || addingToDate || existingReq.date)
+                    : (addingToDate || existingReq.date);
 
+                const requestToUpdate: LogisticsRequest = {
+                    ...existingReq,
+                    linkedLocation: linkedLocation || existingReq.linkedLocation || undefined,
+                    linkType: linkedLocation ? linkType : (existingReq.linkType ?? undefined),
+                    dayOffset: existingReq.dayOffset ?? 0,
+                    duration: duration || existingReq.duration || 1,
+                    date: updatedDate,
+                    type: newType,
+                    time: newTime || '09:00',
+                    location: newLocation,
+                    description: newDescription,
+                    vehicleType: newVehicle,
+                    distanceKm: existingReq.distanceKm ?? 0,
+                    linkedSequenceId: linkedSequenceId || null,
+                    autoUpdateDates: !!linkedSequenceId
+                };
 
-            const requestToUpdate = updatedReqs.find(r => r.id === editingRequestId);
-            if (requestToUpdate) {
                 await addLogisticsRequest(requestToUpdate);
+                toast.success('Transport mis à jour !');
             }
 
             resetForm();
@@ -1141,6 +1267,265 @@ export const LogisticsWidget: React.FC = () => {
         </div>
     );
 
+    const shareModalContent = isShareModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" onClick={() => setIsShareModalOpen(false)}>
+            <div className="bg-cinema-800 rounded-xl border border-cinema-700 shadow-2xl w-full max-w-2xl p-6 space-y-6 animate-in fade-in zoom-in duration-200 max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+                <div className="flex justify-between items-start gap-4">
+                    <div>
+                        <h3 className="text-xl font-bold text-white flex items-center gap-2">
+                            <Share2 className="h-5 w-5 text-blue-400" />
+                            Partager sur Google Agenda
+                        </h3>
+                        <p className="text-xs text-slate-400 mt-1">
+                            Périmètre actif : <span className="text-amber-400 font-semibold">{activeScopeLabel}</span> • {activeViewRequests.length} événement(s)
+                        </p>
+                    </div>
+                    <button onClick={() => setIsShareModalOpen(false)} className="text-slate-400 hover:text-white">
+                        <X className="h-6 w-6" />
+                    </button>
+                </div>
+
+                {/* Option 1: Real-time OAuth sync via Google Calendar API */}
+                <div className="bg-cinema-900/80 border border-blue-500/30 rounded-xl p-4 space-y-4">
+                    <div className="flex items-start justify-between gap-3">
+                        <div>
+                            <h4 className="font-bold text-white text-sm flex items-center gap-2">
+                                <RefreshCw className={`h-4 w-4 text-emerald-400 ${gcalSyncing ? 'animate-spin' : ''}`} />
+                                1. Synchronisation automatique (temps réel)
+                            </h4>
+                            <p className="text-xs text-slate-400 mt-1">
+                                Chaque ajout, changement d’heure, déplacement ou suppression dans Per-Set met à jour votre agenda Google dédié automatiquement.
+                            </p>
+                        </div>
+                        {gcalConnected && gcalSyncEnabled && (
+                            <span className="shrink-0 inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                Connecté
+                            </span>
+                        )}
+                    </div>
+
+                    {isProdOrRegie && (
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="text-slate-400">Événements synchronisés :</span>
+                            <button
+                                type="button"
+                                onClick={() => setGcalScope('ACTIVE_DEPT')}
+                                className={`px-2.5 py-1 rounded-md border font-medium transition-colors ${gcalScope === 'ACTIVE_DEPT'
+                                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                    : 'bg-cinema-800 text-slate-400 border-cinema-700 hover:text-white'
+                                    }`}
+                            >
+                                Département ({currentDept})
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setGcalScope('ALL')}
+                                className={`px-2.5 py-1 rounded-md border font-medium transition-colors ${gcalScope === 'ALL'
+                                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                    : 'bg-cinema-800 text-slate-400 border-cinema-700 hover:text-white'
+                                    }`}
+                            >
+                                Toute l'équipe
+                            </button>
+                        </div>
+                    )}
+
+                    {gcalError && (
+                        <div className="bg-red-500/10 border border-red-500/30 rounded-lg p-3 text-xs text-red-300">
+                            {gcalError}
+                        </div>
+                    )}
+
+                    {(!activeGoogleClientId || showClientIdEditor) && !usingEnvClientId && (
+                        <div className="bg-cinema-800/90 border border-amber-500/30 rounded-lg p-3 space-y-3">
+                            <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
+                                <KeyRound className="h-4 w-4" />
+                                Configuration Google Cloud (1 seule fois)
+                            </div>
+                            <ol className="text-[11px] text-slate-300 space-y-1 list-decimal list-inside">
+                                <li>Dans Google Cloud Console (projet <code className="text-amber-300">studio-4995281481-cbcdb</code>), activez <strong>Google Calendar API</strong>.</li>
+                                <li>Créez un <strong>ID client OAuth (Application Web)</strong> avec comme origines JavaScript autorisées <code className="text-white">http://localhost:3000</code> et <code className="text-white">https://per-set.com</code>.</li>
+                                <li>Collez l’ID client ci-dessous (ou dans <code className="text-white">VITE_GOOGLE_CLIENT_ID</code> dans <code className="text-white">.env.local</code> / Vercel).</li>
+                            </ol>
+                            <div className="flex flex-col sm:flex-row gap-2">
+                                <input
+                                    type="text"
+                                    value={googleClientIdInput}
+                                    onChange={(e) => setGoogleClientIdInput(e.target.value)}
+                                    placeholder="123456789-xxxx.apps.googleusercontent.com"
+                                    className="flex-1 bg-cinema-900 border border-cinema-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500"
+                                />
+                                <button
+                                    type="button"
+                                    onClick={handleSaveGoogleClientId}
+                                    disabled={!googleClientIdInput.trim()}
+                                    className="bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white px-4 py-2 rounded-lg text-xs font-bold transition-colors"
+                                >
+                                    Enregistrer
+                                </button>
+                            </div>
+                        </div>
+                    )}
+
+                    {activeGoogleClientId && (
+                        <div className="space-y-3">
+                            {gcalConnected && gcalSyncEnabled ? (
+                                <>
+                                    <div className="text-xs text-emerald-200/90 bg-emerald-500/10 border border-emerald-500/20 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2">
+                                        <span>
+                                            Agenda : <strong>Per-Set — {project.name}</strong> • {gcalSyncedCount} événement(s)
+                                            {gcalLastSyncAt ? ` • Synchro à ${gcalLastSyncAt}` : ''}
+                                        </span>
+                                        {gcalCalendarId && (
+                                            <a
+                                                href={`https://calendar.google.com/calendar/r?cid=${encodeURIComponent(gcalCalendarId)}`}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="text-emerald-300 hover:underline font-bold inline-flex items-center gap-1"
+                                            >
+                                                Ouvrir l'agenda <ExternalLink className="h-3 w-3" />
+                                            </a>
+                                        )}
+                                    </div>
+                                    <div className="flex flex-wrap gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => void syncGoogleCalendarNow()}
+                                            disabled={gcalSyncing}
+                                            className="flex-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white px-4 py-2 rounded-lg text-xs font-bold transition-colors flex items-center justify-center gap-2"
+                                        >
+                                            <RefreshCw className={`h-3.5 w-3.5 ${gcalSyncing ? 'animate-spin' : ''}`} />
+                                            {gcalSyncing ? 'Synchronisation...' : 'Synchroniser maintenant'}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={disconnectGoogleCalendar}
+                                            className="bg-cinema-700 hover:bg-red-500/20 hover:text-red-300 text-slate-300 border border-cinema-600 px-4 py-2 rounded-lg text-xs font-medium transition-colors flex items-center gap-2"
+                                        >
+                                            <Unlink className="h-3.5 w-3.5" />
+                                            Déconnecter
+                                        </button>
+                                    </div>
+                                </>
+                            ) : (
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => void connectAndSyncGoogleCalendar()}
+                                        disabled={gcalSyncing}
+                                        className="flex-1 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white px-4 py-2.5 rounded-lg font-bold text-sm transition-colors flex items-center justify-center gap-2"
+                                    >
+                                        <RefreshCw className={`h-4 w-4 ${gcalSyncing ? 'animate-spin' : ''}`} />
+                                        {gcalNeedsReconnect ? 'Reconnecter et synchroniser Google Agenda' : 'Connecter mon Google Agenda'}
+                                    </button>
+                                    {!usingEnvClientId && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowClientIdEditor(prev => !prev)}
+                                            className="text-xs text-slate-400 hover:text-white px-3 py-2.5 rounded-lg bg-cinema-800 border border-cinema-700"
+                                            title="Modifier le Client ID OAuth"
+                                        >
+                                            Client ID
+                                        </button>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+                    )}
+                </div>
+
+                {/* Option 2: Manual ICS export + Google Calendar import */}
+                <div className="bg-cinema-900/70 border border-cinema-700 rounded-xl p-4 space-y-4">
+                    <div>
+                        <h4 className="font-bold text-white text-sm">2. Export manuel (.ics) pour partage ou autre agenda</h4>
+                        <p className="text-xs text-slate-400 mt-1">
+                            Téléchargez le fichier <span className="text-slate-200">.ics</span> (compatible Google Agenda, Apple Calendrier, Outlook).
+                        </p>
+                    </div>
+                    <div className="flex flex-col sm:flex-row gap-3">
+                        <button
+                            onClick={handleDownloadIcs}
+                            disabled={activeViewRequests.length === 0}
+                            className="flex-1 bg-cinema-700 hover:bg-cinema-600 disabled:opacity-50 disabled:cursor-not-allowed text-white px-4 py-2.5 rounded-lg font-bold transition-colors flex items-center justify-center gap-2 border border-cinema-600"
+                        >
+                            <Download className="h-4 w-4" />
+                            Télécharger le .ics ({activeViewRequests.length})
+                        </button>
+                        <a
+                            href={GOOGLE_CALENDAR_IMPORT_URL}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex-1 bg-cinema-800 hover:bg-cinema-700 text-slate-200 px-4 py-2.5 rounded-lg font-medium transition-colors flex items-center justify-center gap-2 border border-cinema-700"
+                        >
+                            <ExternalLink className="h-4 w-4 text-blue-400" />
+                            Ouvrir Google Agenda
+                        </a>
+                    </div>
+                    <ol className="text-xs text-slate-300 bg-cinema-800/80 rounded-lg p-3 border border-cinema-700/60 space-y-1.5 list-decimal list-inside">
+                        <li>Cliquez sur <span className="text-white font-semibold">Télécharger le .ics</span> (enregistré dans <em>Téléchargements</em>).</li>
+                        <li>Dans Google Agenda, cliquez sur <span className="text-white font-semibold">⚙️ → Paramètres</span> puis <span className="text-white font-semibold">Importer et exporter</span>.</li>
+                        <li>Sélectionnez le fichier <span className="text-white font-semibold">.ics</span> puis cliquez sur <span className="text-white font-semibold">Importer</span>.</li>
+                    </ol>
+                </div>
+
+                {/* Option 3: Per-event 1-click Google Calendar link */}
+                <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                        <h4 className="font-bold text-white text-sm">3. Ou ajouter un événement en 1 clic</h4>
+                        <span className="text-xs text-slate-500">{activeViewRequests.length} disponible(s)</span>
+                    </div>
+
+                    {activeViewRequests.length > 0 ? (
+                        <div className="max-h-64 overflow-y-auto space-y-2 pr-1">
+                            {activeViewRequests.map(req => (
+                                <div
+                                    key={req.id}
+                                    className="bg-cinema-900 border border-cinema-700 rounded-lg p-3 flex items-center justify-between gap-3"
+                                >
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex items-center gap-2 flex-wrap">
+                                            <span className="text-xs font-mono text-amber-400 font-bold">
+                                                {new Date(`${req.date}T00:00:00`).toLocaleDateString('fr-FR', { weekday: 'short', day: '2-digit', month: '2-digit' })} • {req.time || '09:00'}
+                                            </span>
+                                            <span className="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded bg-cinema-800 text-slate-300 border border-cinema-700">
+                                                {getLogisticsTypeLabel(req.type)}
+                                            </span>
+                                            {includeDepartmentInExport && (
+                                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300">
+                                                    {req.department}
+                                                </span>
+                                            )}
+                                        </div>
+                                        <div className="text-sm font-medium text-white truncate mt-1">
+                                            {req.location}{req.description ? ` — ${req.description}` : ''}
+                                        </div>
+                                    </div>
+                                    <a
+                                        href={buildGoogleCalendarUrl(req, {
+                                            projectName: project.name,
+                                            includeDepartment: includeDepartmentInExport,
+                                        })}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="shrink-0 bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5"
+                                    >
+                                        <CalendarPlus className="h-3.5 w-3.5" />
+                                        + Google
+                                    </a>
+                                </div>
+                            ))}
+                        </div>
+                    ) : (
+                        <div className="text-center py-6 text-slate-500 text-sm bg-cinema-900/50 rounded-lg border border-cinema-700">
+                            Aucun événement planifié dans cette vue.
+                        </div>
+                    )}
+                </div>
+            </div>
+        </div>
+    );
+
     // 1. GLOBAL OVERVIEW (Accessible to all, filtered by dept)
     if (viewMode === 'OVERVIEW') {
         const sortedWeeks = Object.keys(groupedByWeek).sort();
@@ -1158,13 +1543,16 @@ export const LogisticsWidget: React.FC = () => {
                         </div>
                     </div>
 
-                    <button
-                        onClick={() => setViewMode('MY_REQUESTS')}
-                        className="bg-cinema-700 hover:bg-cinema-600 text-white px-4 py-2 rounded-lg font-medium transition-colors flex items-center gap-2"
-                    >
-                        <Truck className="h-4 w-4" />
-                        Vue Calendrier
-                    </button>
+                    <div className="flex flex-wrap gap-2">
+                        {renderGoogleAgendaButton(false)}
+                        <button
+                            onClick={() => setViewMode('MY_REQUESTS')}
+                            className="bg-cinema-700 hover:bg-cinema-600 text-white px-4 py-2 rounded-lg font-medium transition-colors flex items-center gap-2"
+                        >
+                            <Truck className="h-4 w-4" />
+                            Vue Calendrier
+                        </button>
+                    </div>
                 </div>
 
                 <div className="space-y-4">
@@ -1251,7 +1639,14 @@ export const LogisticsWidget: React.FC = () => {
                                                                     <span className="text-xs text-slate-600 bg-cinema-800 px-2 py-0.5 rounded font-bold">{req.department}</span>
                                                                     <div className="text-sm font-mono text-slate-400">{req.time}</div>
 
-                                                                    {/* DELETE BUTTON */}
+                                                                    {/* GOOGLE CALENDAR + DELETE BUTTONS */}
+                                                                    <button
+                                                                        onClick={(e) => handleOpenGoogleEvent(e, req)}
+                                                                        className="p-1 text-slate-500 hover:text-blue-400 transition-opacity opacity-0 group-hover:opacity-100"
+                                                                        title="Ajouter à Google Agenda"
+                                                                    >
+                                                                        <CalendarPlus className="h-4 w-4" />
+                                                                    </button>
                                                                     {!req.pendingDate && (
                                                                         <button
                                                                             onClick={(e) => { e.stopPropagation(); handleDelete(req.id); }}
@@ -1315,6 +1710,7 @@ export const LogisticsWidget: React.FC = () => {
                     )}
                 </div>
                 {modalContent}
+                {shareModalContent}
             </div>
         );
     }
@@ -1335,7 +1731,7 @@ export const LogisticsWidget: React.FC = () => {
                     </div>
                 </div>
 
-                <div className="flex gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                     {/* Department Selector for Production/Régie */}
                     {(user?.department === 'PRODUCTION' || user?.department === Department.REGIE) && (
                         <div className="relative">
@@ -1365,6 +1761,7 @@ export const LogisticsWidget: React.FC = () => {
                         <span className="hidden md:inline">Nouvelle Demande</span>
                         <span className="md:hidden">+</span>
                     </button>
+                    {renderGoogleAgendaButton(false)}
                     <button
                         onClick={() => setViewMode('OVERVIEW')}
                         className="bg-cinema-700 hover:bg-cinema-600 text-white px-4 py-2 rounded-lg font-medium transition-colors flex items-center gap-2"
@@ -1455,6 +1852,7 @@ export const LogisticsWidget: React.FC = () => {
                                                 <div
                                                     key={req.id}
                                                     draggable
+                                                    onClick={() => req.type !== 'usage' && !req.pendingDate && openEditModal(req)}
                                                     onDragStart={(e) => handleDragStart(e, req)}
                                                     onDragEnd={handleDragEndGlobal}
                                                     className={`bg-slate-700/30 p-2 rounded-lg border hover:border-slate-600 transition-colors group relative cursor-pointer active:cursor-grabbing ${req.type === 'pickup' ? 'border-l-4 border-l-amber-500 border-t-transparent border-r-transparent border-b-transparent' :
@@ -1502,12 +1900,22 @@ export const LogisticsWidget: React.FC = () => {
                                                         </div>
                                                     )}
 
-                                                    <button
-                                                        onClick={(e) => { e.stopPropagation(); handleDelete(req.id); }}
-                                                        className="absolute top-1 right-1 text-slate-500 hover:text-red-400 opacity-0 group-hover:opacity-100 transition-opacity"
-                                                    >
-                                                        <X className="h-3 w-3" />
-                                                    </button>
+                                                    <div className="absolute top-1 right-1 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                                                        <button
+                                                            onClick={(e) => handleOpenGoogleEvent(e, req)}
+                                                            className="text-slate-500 hover:text-blue-400"
+                                                            title="Ajouter à Google Agenda"
+                                                        >
+                                                            <CalendarPlus className="h-3 w-3" />
+                                                        </button>
+                                                        <button
+                                                            onClick={(e) => { e.stopPropagation(); handleDelete(req.id); }}
+                                                            className="text-slate-500 hover:text-red-400"
+                                                            title="Supprimer"
+                                                        >
+                                                            <X className="h-3 w-3" />
+                                                        </button>
+                                                    </div>
                                                 </div>
                                             )) : (
                                                 !addingToDate && (
@@ -1561,6 +1969,7 @@ export const LogisticsWidget: React.FC = () => {
 
             {/* ADD COMPOSITE MODAL (WIZARD) */}
             {modalContent}
+            {shareModalContent}
         </div>
     );
 };

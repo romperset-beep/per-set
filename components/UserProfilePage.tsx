@@ -40,7 +40,7 @@ export const UserProfilePage: React.FC = () => {
                             ...existingProfile, // Project context info
                             ...data,            // Personal public info
                             ...(privateData || {}), // Personal private info
-                            id: user.email // Ensure ID is consistent for updates
+                            id: auth.currentUser.uid // Ensure ID matches Firestore users/{uid} document
                         };
 
                         setFormData({
@@ -253,15 +253,14 @@ export const UserProfilePage: React.FC = () => {
                     await updateUserPrivateInfoAction(auth.currentUser.uid, privateDataToSave);
                 }
 
-                // Show success modal instead of alert
-                setShowSuccessModal(true);
-
-                // Update local context (optional as onSnapshot should catch it, but good for immediate feedback)
-                updateUserProfile({
-                    ...formData,
-                    id: user.email,
+                // Update local context and keep users/{uid} in sync immediately for TeamDirectory
+                await updateUserProfile({
+                    ...publicDataToSave,
+                    id: auth.currentUser.uid,
                 } as UserProfile);
 
+                // Show success modal instead of alert
+                setShowSuccessModal(true);
                 setIsEditing(false);
             } catch (err) {
                 console.error("Error saving profile:", err);

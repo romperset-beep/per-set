@@ -95,7 +95,7 @@ interface ProjectContextType {
   deleteExpenseReport: (reportId: string, receiptUrl?: string) => Promise<void>; // Added
 
   userProfiles: UserProfile[];
-  updateUserProfile: (profile: UserProfile) => void;
+  updateUserProfile: (profile: UserProfile) => Promise<void>;
 
   // Pagination
   hasMoreItems: boolean;

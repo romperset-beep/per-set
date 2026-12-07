@@ -5,7 +5,7 @@ import { ProjectProvider, useProject } from '@/context/ProjectContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { NotificationProvider, useNotification } from './context/NotificationContext';
 import { ExpenseProvider } from './context/ExpenseContext';
-import { LogisticsProvider } from './context/LogisticsContext';
+import { LogisticsProvider, useLogistics } from './context/LogisticsContext';
 import { TeamProvider } from './context/TeamContext';
 import { useSocial } from './context/SocialContext';
 import { MarketplaceProvider } from './context/MarketplaceContext';
@@ -14,7 +14,7 @@ import { FallbackErrorBoundary } from './components/FallbackErrorBoundary';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { usePushNotifications } from './hooks/usePushNotifications';
 import { LoadingFallback } from './components/LoadingFallback';
-import { Bell, LogOut, User as UserIcon, Menu, Calendar, X, Check, Trash2, Settings, BellOff, CheckCircle, Loader2 } from 'lucide-react';
+import { Bell, LogOut, User as UserIcon, Menu, Calendar, CalendarPlus, X, Check, Trash2, Settings, BellOff, CheckCircle, Loader2 } from 'lucide-react';
 import { Department } from './types';
 import { MissingProfileDetailsModal } from './components/MissingProfileDetailsModal';
 
@@ -33,6 +33,7 @@ import { BottomNav } from './components/BottomNav';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { useSwipeable } from 'react-swipeable'; // Added
 import { DailyCallSheetSummary } from './components/DailyCallSheetSummary'; // Added
+import { QuickGoogleEventModal } from './components/QuickGoogleEventModal';
 
 // Lazy imports - Heavy components loaded on demand
 // Use lazyImport wrapper to handle chunk load errors (reload page once)
@@ -72,6 +73,7 @@ const AppContent: React.FC = () => {
   const [isEditingDates, setIsEditingDates] = useState(false);
   const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
   const [isOnlineUsersOpen, setIsOnlineUsersOpen] = useState(false); // Added
+  const [isQuickCalendarOpen, setIsQuickCalendarOpen] = useState(false);
   const [showGlobalSearch, setShowGlobalSearch] = useState(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   /* Notification State */
@@ -115,6 +117,7 @@ const AppContent: React.FC = () => {
     project, setCurrentDept, updateProjectDetails } = useProject();
 
   const { user, userProfiles, logout, loading: authLoading } = useAuth(); // Added
+  const { gcalConnected, gcalSyncEnabled, gcalNeedsReconnect } = useLogistics();
 
   const {
     notifications,
@@ -471,53 +474,56 @@ const AppContent: React.FC = () => {
         setActiveTab={setActiveTab}
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
+        onOpenQuickCalendar={() => setIsQuickCalendarOpen(true)}
       />
 
       <main className="flex-1 flex flex-col min-w-0 relative overflow-hidden">
         {/* Top Bar */}
-        <div className="sticky top-0 z-30 bg-cinema-900/80 backdrop-blur-md border-b border-cinema-700 px-4 md:px-8 py-4 flex justify-between items-center shrink-0">
-          <div className="flex items-center gap-4">
+        <div className="sticky top-0 z-30 bg-cinema-900/80 backdrop-blur-md border-b border-cinema-700 px-3 sm:px-4 md:px-8 py-3 sm:py-4 flex justify-between items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 overflow-hidden">
             <button
               onClick={() => setIsSidebarOpen(true)}
-              className="md:hidden text-slate-400 hover:text-white"
+              className="md:hidden text-slate-400 hover:text-white shrink-0"
             >
               <Menu className="h-6 w-6" />
             </button>
 
             {/* Beta Badge */}
-            <BetaTestBadge />
+            <div className="hidden lg:block shrink-0">
+              <BetaTestBadge />
+            </div>
 
-            <div className="flex flex-col sm:flex-row sm:items-center gap-2 md:gap-4">
+            <div className="flex items-center gap-2 md:gap-4 min-w-0 flex-1">
               {/* Project & Production Button */}
               <button
                 onClick={() => (user?.department === 'PRODUCTION' || user?.isAdmin) && setIsConfigModalOpen(true)}
-                className={`flex flex-col items-start px-3 py-1.5 -ml-3 sm:ml-0 rounded-xl border transition-all group ${(user?.department === 'PRODUCTION' || user?.isAdmin) ? 'bg-cinema-800/60 border-cinema-700 hover:bg-cinema-700 hover:border-blue-500/50 cursor-pointer shadow-sm hover:shadow-md' : 'bg-transparent border-transparent cursor-default'}`}
+                className={`flex flex-col items-start px-2 sm:px-3 py-1 sm:py-1.5 rounded-xl border transition-all group min-w-0 max-w-full overflow-hidden ${(user?.department === 'PRODUCTION' || user?.isAdmin) ? 'bg-cinema-800/60 border-cinema-700 hover:bg-cinema-700 hover:border-blue-500/50 cursor-pointer shadow-sm hover:shadow-md' : 'bg-transparent border-transparent cursor-default'}`}
                 title={(user?.department === 'PRODUCTION' || user?.isAdmin) ? "Configuration du projet" : undefined}
               >
-                <div className="flex items-center gap-2">
-                  <h2 className={`text-white font-bold text-lg leading-tight ${(user?.department === 'PRODUCTION' || user?.isAdmin) ? 'group-hover:text-blue-400 transition-colors' : ''}`}>
+                <div className="flex items-center gap-1.5 min-w-0 max-w-full">
+                  <h2 className={`text-white font-bold text-sm sm:text-base md:text-lg leading-tight truncate ${(user?.department === 'PRODUCTION' || user?.isAdmin) ? 'group-hover:text-blue-400 transition-colors' : ''}`}>
                     {user.filmTitle}
                   </h2>
                   {project.projectType && (
-                    <span className="hidden md:inline-block px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-purple-500/20 text-purple-300 border border-purple-500/30 whitespace-nowrap">
+                    <span className="hidden xl:inline-block px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-purple-500/20 text-purple-300 border border-purple-500/30 whitespace-nowrap shrink-0">
                       {project.projectType}
                     </span>
                   )}
                   {(user?.department === 'PRODUCTION' || user?.isAdmin) && (
-                    <Settings className="h-3.5 w-3.5 text-slate-500 opacity-60 group-hover:text-blue-400 group-hover:opacity-100 transition-all ml-1" />
+                    <Settings className="hidden sm:block h-3.5 w-3.5 text-slate-500 opacity-60 group-hover:text-blue-400 group-hover:opacity-100 transition-all ml-1 shrink-0" />
                   )}
                 </div>
-                <div className="text-[11px] text-slate-400 font-medium uppercase tracking-wider mt-0.5 flex items-center gap-1">
-                  <span className="truncate max-w-[150px] md:max-w-[200px]">{user.productionName}</span>
+                <div className="text-[10px] sm:text-[11px] text-slate-400 font-medium uppercase tracking-wider mt-0.5 flex items-center gap-1 min-w-0 max-w-full">
+                  <span className="truncate">{user.productionName}</span>
                 </div>
               </button>
 
               {/* Date Button */}
               {(project.shootingStartDate || user.department === 'PRODUCTION') && (
-                <div className="relative">
+                <div className="relative shrink-0">
                   <button
                     onClick={() => user.department === 'PRODUCTION' && setIsEditingDates(true)}
-                    className={`hidden sm:flex items-center gap-2 px-3 py-2 rounded-xl border transition-all text-xs font-medium group ${user.department === 'PRODUCTION' ? 'bg-cinema-800/60 border-cinema-700 text-slate-300 hover:text-blue-400 hover:border-blue-500/50 hover:bg-cinema-700 cursor-pointer shadow-sm hover:shadow-md' : 'bg-transparent border-transparent text-slate-400 cursor-default'}`}
+                    className={`hidden xl:flex items-center gap-2 px-3 py-2 rounded-xl border transition-all text-xs font-medium whitespace-nowrap group ${user.department === 'PRODUCTION' ? 'bg-cinema-800/60 border-cinema-700 text-slate-300 hover:text-blue-400 hover:border-blue-500/50 hover:bg-cinema-700 cursor-pointer shadow-sm hover:shadow-md' : 'bg-transparent border-transparent text-slate-400 cursor-default'}`}
                     title={user.department === 'PRODUCTION' ? "Modifier les dates de tournage" : undefined}
                   >
                     <Calendar className={`h-3.5 w-3.5 ${user.department === 'PRODUCTION' ? 'text-slate-400 group-hover:text-blue-400 transition-colors' : 'text-slate-500'}`} />
@@ -589,9 +595,23 @@ const AppContent: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-3 md:gap-6">
+          <div className="flex items-center gap-1.5 sm:gap-3 md:gap-6 shrink-0">
 
-
+            {/* Quick Add to Google Calendar */}
+            <button
+              onClick={() => setIsQuickCalendarOpen(true)}
+              className="flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 px-2.5 sm:px-3 py-1.5 rounded-full transition-colors cursor-pointer shrink-0"
+              title="Ajouter un événement dans Google Agenda"
+            >
+              <CalendarPlus className="h-3.5 w-3.5 shrink-0" />
+              <span>Agenda</span>
+              {gcalConnected && gcalSyncEnabled && (
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+              )}
+              {gcalNeedsReconnect && (
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+              )}
+            </button>
 
             {/* Connection Status (Mobile & Desktop) */}
             <button
@@ -604,16 +624,11 @@ const AppContent: React.FC = () => {
                 {typeof navigator !== 'undefined' && navigator.onLine ? 'En ligne' : 'Hors ligne'}
               </span>
             </button>
-            {/* Mobile simplified indicator */}
-            <button
-              onClick={() => setIsOnlineUsersOpen(true)}
-              className={`md:hidden w-3 h-3 rounded-full ${typeof navigator !== 'undefined' && navigator.onLine ? 'bg-green-500' : 'bg-red-500'} border border-cinema-900`}
-              title={typeof navigator !== 'undefined' && navigator.onLine ? 'Voir qui est en ligne' : 'Hors ligne'}
-            />
+            {/* Mobile simplified indicator removed from crowded top bar (status shown in Sidebar) */}
 
             <button
               onClick={() => setActiveTab('profile')}
-              className="flex items-center gap-3 bg-cinema-800 px-3 py-1.5 rounded-full border border-cinema-700 hover:bg-cinema-700 transition-colors cursor-pointer"
+              className="flex items-center gap-2 sm:gap-3 bg-cinema-800 px-2 sm:px-3 py-1.5 rounded-full border border-cinema-700 hover:bg-cinema-700 transition-colors cursor-pointer shrink-0"
             >
               <div className="bg-eco-500/20 p-1 rounded-full">
                 <UserIcon className="h-4 w-4 text-eco-400" />
@@ -847,7 +862,7 @@ const AppContent: React.FC = () => {
 
             <button
               onClick={logout}
-              className="p-2 text-slate-400 hover:text-red-400 transition-colors"
+              className="hidden md:block p-2 text-slate-400 hover:text-red-400 transition-colors shrink-0"
               title="Se déconnecter"
             >
               <LogOut className="h-5 w-5" />
@@ -871,6 +886,11 @@ const AppContent: React.FC = () => {
       />
 
       {/* Global Modals */}
+      <QuickGoogleEventModal
+        isOpen={isQuickCalendarOpen}
+        onClose={() => setIsQuickCalendarOpen(false)}
+      />
+
       <ProjectConfigurationModal
         isOpen={isConfigModalOpen}
         onClose={() => setIsConfigModalOpen(false)}

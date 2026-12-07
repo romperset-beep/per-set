@@ -323,14 +323,40 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     // Admin / Profile Management
     const updateUserProfile = async (profile: UserProfile) => {
+        const targetId = profile.id || auth.currentUser?.uid;
+        if (!targetId) return;
+
         try {
             // Use setDoc with merge to handle documents that may not exist
-            await setDoc(doc(db, 'users', profile.id), {
+            await setDoc(doc(db, 'users', targetId), {
                 role: profile.role,
                 department: profile.department
             }, { merge: true });
-            // Refresh list handled below or by caller?
-            // For now, simple update.
+
+            // Update local userProfiles list so TeamDirectory reflects changes immediately
+            setUserProfiles(prev => {
+                const exists = prev.some(p => p.id === targetId);
+                if (exists) {
+                    return prev.map(p =>
+                        p.id === targetId ? { ...p, ...profile, id: targetId } : p
+                    );
+                }
+                return [...prev, { ...profile, id: targetId }];
+            });
+
+            // Keep current user state and localStorage in sync when editing own profile
+            if (user && (user.id === targetId || auth.currentUser?.uid === targetId)) {
+                const updatedUser: User = {
+                    ...user,
+                    firstName: profile.firstName ?? user.firstName,
+                    lastName: profile.lastName ?? user.lastName,
+                    phone: profile.phone ?? user.phone,
+                    role: profile.role ?? user.role,
+                    department: profile.department ?? user.department,
+                };
+                setUser(updatedUser);
+                localStorage.setItem('perSetUser', JSON.stringify(updatedUser));
+            }
         } catch (err: unknown) {
             console.error("Update User Profile Error", err);
             throw err;

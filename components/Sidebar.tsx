@@ -22,7 +22,8 @@ import {
   CheckSquare, 
   FolderCheck,
   BarChart2,
-  Zap
+  Zap,
+  CalendarPlus
 } from 'lucide-react';
 import { useProject } from '../context/ProjectContext';
 import { useLogistics } from '../context/LogisticsContext'; // Restored
@@ -35,9 +36,10 @@ interface SidebarProps {
   setActiveTab: (tab: string) => void;
   isOpen?: boolean;
   onClose?: () => void;
+  onOpenQuickCalendar?: () => void;
 }
 
-const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab, isOpen, onClose }) => {
+const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab, isOpen, onClose, onOpenQuickCalendar }) => {
   const { currentDept, logout, leaveProject, unreadCount, user, t, itemsToReceiveCount, project } = useProject();
   const { logistics } = useLogistics();
   const { unreadSocialCount, markSocialAsRead } = useSocial(); // Added
@@ -169,6 +171,18 @@ const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab, isOpen, onCl
             Per-Set
           </h1>
           <p className="text-xs text-slate-400 mt-1 uppercase tracking-wider font-bold">{currentDept}</p>
+          {onOpenQuickCalendar && (
+            <button
+              onClick={() => {
+                onOpenQuickCalendar();
+                if (onClose) onClose();
+              }}
+              className="mt-4 w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-bold bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 transition-colors"
+            >
+              <CalendarPlus size={15} />
+              <span>+ Événement Google Agenda</span>
+            </button>
+          )}
         </div>
 
         <nav className="flex-1 px-4 overflow-y-auto space-y-6 pb-6">
