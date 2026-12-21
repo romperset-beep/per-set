@@ -1,5 +1,5 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
-import { CallSheet, CallSheetSequence, CallSheetWeather } from "../types";
+import { CallSheet, CallSheetSequence, CallSheetWeather, RetroPlanningEvent } from "../types";
 
 // Helper to convert File to Base64
 const fileToGenerativePart = async (file: File) => {
@@ -118,8 +118,10 @@ export const analyzeCallSheetPDF = async (file: File): Promise<Partial<CallSheet
             3. Pour "departmentNotes", cherche les instructions spécifiques par département (souvent après un titre en GRAS/MAJUSCULES).
             4. Normalise EXTREMEMENT STRICTEMENT les clés des départements dans "departmentCallTimes" ET "departmentNotes" pour correspondre EXACTEMENT à cette liste (C'EST CRUCIAL) :
                - "Caméra" (UNIQUEMENT pour CAM, IMAGE - heure commune)
-               - "Caméra 1" (pour CAM 1, CAMERA 1) - si une heure spécifique à CAM 1 existe
-               - "Caméra 2" (pour CAM 2, CAMERA 2) - si une heure spécifique CAM 2 existe ou si les notes précisent une convocation décalée (ex: "CAM 2 décalée de 30 min" → calcule l'heure réelle = heure_CAM + 30 min)
+               - "Caméra 1" (pour CAM 1, CAMERA 1, CAM A) - si une heure spécifique à CAM 1 existe
+               - "Caméra 2" (pour CAM 2, CAMERA 2, CAM B) - si une heure spécifique CAM 2 existe ou si les notes précisent une convocation décalée (ex: "CAM 2 décalée de 30 min" → calcule l'heure réelle = heure_CAM + 30 min)
+               - "Caméra 3" (pour CAM 3, CAMERA 3, CAM C) - si une heure spécifique CAM 3 existe
+               - "2nd Unit" (pour 2ND UNIT, 2EME EQUIPE, 2E EQUIPE, SPLIT UNIT) - si une convocation 2ème équipe existe
                - "Lumière" (pour ELEC, ÉLECTRICITÉ, ÉLECTRO)
                - "Machinerie" (pour MACH, MACHINERIE)
                - "Régie" (pour REGIE, RÉGIE)
@@ -130,6 +132,10 @@ export const analyzeCallSheetPDF = async (file: File): Promise<Partial<CallSheet
                - "Maquillage" (pour MAQ, MAQUILLAGE, HMC)
                - "Coiffure" (pour COIFF, COIFFURE, HMC)
                - "Accessoire" (pour ACCESS, ACCESSOIRES)
+               - "VFX" (pour VFX, EFFETS VISUELS, TRACKING)
+               - "SFX" (pour SFX, EFFETS SPECIAUX, MFX)
+               - "Cascades" (pour CASC, CASCADES, STUNTS, RIGGING)
+               - "Éco-production" (pour ECOPROD, ECO-PRODUCTION, RSE)
                - "Photos de jeu" (pour PHOTOS DE JEU / INFOGRAPHIE, INFOGRAPHIE, MAKING-OF, STILL) - ATTENTION: NE PAS confondre avec "IMAGE" (département caméra). Ce sont deux choses DISTINCTES.
             5. Déduis l'année si nécessaire (probablement ${new Date().getFullYear()}).
         `;
@@ -211,4 +217,73 @@ export const analyzeCallSheetPDF = async (file: File): Promise<Partial<CallSheet
         console.error("AI Analysis failed:", error);
         throw error; // Propagate error to the component
     }
+};
+
+export const analyzeRetroPlanningPDF = async (file: File): Promise<RetroPlanningEvent[]> => {
+    const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
+    if (!apiKey) {
+        throw new Error("Clé API Gemini (VITE_GEMINI_API_KEY) manquante pour l'import PDF IA.");
+    }
+
+    const genAI = new GoogleGenerativeAI(apiKey);
+    const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
+
+    const prompt = `
+Tu es un 1er Assistant Réalisateur / Directeur de Production cinéma expert.
+ANALYSE ce PDF de Rétro-Planning Prévisionnel de Préparation.
+
+Extrais TOUS les événements, réunions, découpages, repérages, essais caméra, essayages HMC, cascades, VFX, indispos, breaks et jours clés.
+
+Format de réponse attendu : JSON UNIQUEMENT (un tableau JSON d'objets, sans markdown ni texte autour).
+
+Chaque objet doit respecter ce schéma :
+{
+  "title": "Titre concis de l'événement",
+  "startDate": "YYYY-MM-DD",
+  "endDate": "YYYY-MM-DD",
+  "time": "10h00 – 13h00 (optionnel, null si non précisé)",
+  "category": "DECOUPAGE" | "CASTING" | "REPERAGE" | "REUNION" | "CASCADES" | "VFX" | "HMC" | "PROD" | "ESSAIS" | "TECH" | "TOURNAGE" | "URGENT",
+  "location": "Lieu (optionnel, null si absent)",
+  "participants": "Liste des personnes présentes (optionnel, null si absent)",
+  "description": "Détails complets (optionnel)",
+  "cameraFocus": true ou false (true si ça concerne Caméra / Image / Christophe Nuyens / Essais / Repérages / Découpage / Réunions Tech / Tournage),
+  "version": "Numéro de version trouvé sur le PDF ex: #02 (optionnel)"
+}
+
+Règles strictes :
+- Utilise la légende des pastilles du PDF : Rouge = DECOUPAGE, Jaune = CASTING, Bleu = REPERAGE, Vert = REUNION, Orange = CASCADES, Marron = VFX, Violet = HMC, Noir = PROD, Essais caméra/filmés = ESSAIS.
+- Déduis l'année exacte depuis les en-têtes de semaines (ex: Décembre 2026, Janvier–Mars 2027).
+- Pour une semaine entière (ex: "ESSAIS CAMERA (2 semaines)"), utilise la date de début et la date de fin exactes.
+`;
+
+    const filePart = await fileToGenerativePart(file);
+    const result = await model.generateContent([prompt, filePart]);
+    const text = result.response.text();
+    const cleaned = text.replace(/```json/gi, '').replace(/```/g, '').trim();
+    const parsed = JSON.parse(cleaned);
+    if (!Array.isArray(parsed)) {
+        throw new Error("Format de réponse IA inattendu.");
+    }
+
+    const validCategories = new Set([
+        'URGENT', 'DECOUPAGE', 'CASTING', 'REPERAGE', 'REUNION',
+        'CASCADES', 'VFX', 'HMC', 'PROD', 'ESSAIS', 'TECH', 'TOURNAGE'
+    ]);
+
+    return parsed
+        .filter((item: any) => item && item.title && item.startDate)
+        .map((item: any, idx: number) => ({
+            id: `rp_pdf_${Date.now()}_${idx}`,
+            title: String(item.title).trim(),
+            startDate: String(item.startDate).slice(0, 10),
+            endDate: String(item.endDate || item.startDate).slice(0, 10),
+            time: item.time ? String(item.time) : undefined,
+            category: validCategories.has(item.category) ? item.category : 'REUNION',
+            location: item.location ? String(item.location) : undefined,
+            participants: item.participants ? String(item.participants) : undefined,
+            description: item.description ? String(item.description) : undefined,
+            status: 'TODO' as const,
+            cameraFocus: Boolean(item.cameraFocus),
+            version: item.version ? String(item.version) : undefined,
+        }));
 };

@@ -3,18 +3,20 @@ import {
     LayoutDashboard,
     Package,
     Users,
-    Bell,
     Menu,
     Clock,
     FileText,
     type LucideIcon
 } from 'lucide-react';
 import { useProject } from '../context/ProjectContext';
+import { useIsMobile } from '../hooks/useIsMobile';
+import { useAlertCounts } from '../hooks/useAlertCounts';
+import { AlertBadge } from './AlertBadge';
 
 interface BottomNavProps {
     activeTab: string;
     setActiveTab: (tab: string) => void;
-    unreadCount: number;
+    unreadCount?: number;
     onMenuClick: () => void;
 }
 
@@ -28,23 +30,22 @@ interface NavItem {
 export const BottomNav: React.FC<BottomNavProps> = ({
     activeTab,
     setActiveTab,
-    unreadCount,
     onMenuClick
 }) => {
-    // Only show on mobile
-    const isMobile = window.innerWidth < 768;
+    const isMobile = useIsMobile();
     const { project } = useProject();
+    const alerts = useAlertCounts();
 
     if (!isMobile) return null;
 
     const features = project?.features;
 
     const mainTabs: NavItem[] = [
-        { id: 'dashboard', icon: LayoutDashboard, label: 'Tableau' },
+        { id: 'dashboard', icon: LayoutDashboard, label: 'Tableau', badge: alerts.dashboardTotal },
         features?.['callsheets'] !== false ? { id: 'callsheet-summary', icon: FileText, label: 'FDS' } : null,
         features?.['timesheet'] !== false ? { id: 'timesheet', icon: Clock, label: 'Heures' } : null,
-        features?.['inventory'] !== false ? { id: 'inventory', icon: Package, label: 'Stock' } : null,
-        features?.['social'] !== false ? { id: 'social', icon: Users, label: 'Social' } : null,
+        features?.['inventory'] !== false ? { id: 'inventory', icon: Package, label: 'Stock', badge: alerts.inventory } : null,
+        features?.['social'] !== false ? { id: 'social', icon: Users, label: 'Social', badge: alerts.social } : null,
     ].filter(Boolean) as NavItem[];
 
     return (
@@ -55,7 +56,14 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                     onClick={onMenuClick}
                     className="flex flex-col items-center justify-center flex-1 py-2 text-slate-400 active:bg-cinema-800 transition-colors"
                 >
-                    <Menu size={24} />
+                    <div className="relative">
+                        <Menu size={24} />
+                        <AlertBadge
+                            count={alerts.sidebarTotal}
+                            size="xs"
+                            className="absolute -top-1.5 -right-2 ring-2 ring-cinema-900"
+                        />
+                    </div>
                     <span className="text-xs mt-1">Menu</span>
                 </button>
 
@@ -71,11 +79,11 @@ export const BottomNav: React.FC<BottomNavProps> = ({
                     >
                         <div className="relative">
                             <tab.icon size={24} />
-                            {tab.badge && tab.badge > 0 && (
-                                <span className="absolute -top-1 -right-1 bg-red-500 text-white text-xs rounded-full w-4 h-4 flex items-center justify-center font-bold">
-                                    {tab.badge > 9 ? '9+' : tab.badge}
-                                </span>
-                            )}
+                            <AlertBadge
+                                count={tab.badge || 0}
+                                size="xs"
+                                className="absolute -top-1.5 -right-2 ring-2 ring-cinema-900"
+                            />
                         </div>
                         <span className="text-xs mt-1">{tab.label}</span>
                     </button>

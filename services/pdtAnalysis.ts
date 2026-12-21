@@ -12,6 +12,7 @@ export interface PDTAnalysisResult {
     debugYear?: string;
     extractedSequences?: { id: string, date: string }[];
     pdtDays?: any[]; // Store rich day data
+    castMembers?: any[]; // Optional global cast extracted from PDT
 }
 
 // Helper to normalize date strings to DD/MM/YYYY
@@ -55,7 +56,7 @@ export const analyzePDTText = (fullText: string): PDTAnalysisResult => {
     }
 
     // Search for years to debug date format
-    const yearRegex = /202[4-6]|24|25|26/g; // 2024, 2025, 2026, or 24, 25, 26
+    const yearRegex = /202[4-9]|24|25|26|27|28|29/g; // 2024-2029
     let debugYear = "DEBUG YEARS FOUND (Context):\n";
     const yMatches = [...fullText.matchAll(yearRegex)];
     // Take a few samples

@@ -233,22 +233,28 @@ export const CateringList: React.FC = () => {
         // 1. Try Relative to Shooting Start
         if (project.shootingStartDate) {
             const start = new Date(project.shootingStartDate);
-            // Reset times to midnight for accurate day diff
             const target = new Date(d);
             target.setHours(0, 0, 0, 0);
             start.setHours(0, 0, 0, 0);
 
-            // Calculate diff in days
-            const diffTime = target.getTime() - start.getTime();
-            const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
+            // Align start to the Monday of that week
+            const day = start.getDay();
+            const diff = start.getDate() - day + (day === 0 ? -6 : 1);
+            const alignedStart = new Date(start);
+            alignedStart.setDate(diff);
+            alignedStart.setHours(0, 0, 0, 0);
 
-            // If date is before start date, maybe use Pre-Prod weeks? Or just negative?
-            // For now let's handle "Week 1" as days 0-6.
+            // Use UTC for day difference calculation to avoid DST issues (23h/25h days)
+            const startUTC = Date.UTC(alignedStart.getFullYear(), alignedStart.getMonth(), alignedStart.getDate());
+            const targetUTC = Date.UTC(target.getFullYear(), target.getMonth(), target.getDate());
+            const diffDays = Math.floor((targetUTC - startUTC) / (1000 * 60 * 60 * 24));
+
+            // "Week 1" as days 0-6.
             const weekNum = Math.floor(diffDays / 7) + 1;
 
             // Calculate start/end of this relative week
-            const weekStart = new Date(start);
-            weekStart.setDate(start.getDate() + (weekNum - 1) * 7);
+            const weekStart = new Date(alignedStart);
+            weekStart.setDate(alignedStart.getDate() + (weekNum - 1) * 7);
             const weekEnd = new Date(weekStart);
             weekEnd.setDate(weekStart.getDate() + 6);
 

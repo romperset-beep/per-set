@@ -18,18 +18,26 @@ import {
   Globe, 
   ClipboardList, 
   CalendarRange, 
+  CalendarClock,
   HeartHandshake,
   CheckSquare, 
   FolderCheck,
   BarChart2,
   Zap,
-  CalendarPlus
+  CalendarPlus,
+  ChevronDown,
+  ChevronRight,
+  Sparkles,
+  SlidersHorizontal
 } from 'lucide-react';
 import { useProject } from '../context/ProjectContext';
-import { useLogistics } from '../context/LogisticsContext'; // Restored
 import { useSocial } from '../context/SocialContext'; // Added
 import { useMarketplace } from '../context/MarketplaceContext'; // Added
 import { useIsMobile } from '../hooks/useIsMobile'; // Added
+import { useAlertCounts } from '../hooks/useAlertCounts';
+import { PHASE_META, useUiExperience } from '../hooks/useUiExperience';
+import { ProjectPhase } from '../types';
+import { AlertBadge } from './AlertBadge';
 
 interface SidebarProps {
   activeTab: string;
@@ -40,11 +48,13 @@ interface SidebarProps {
 }
 
 const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab, isOpen, onClose, onOpenQuickCalendar }) => {
-  const { currentDept, logout, leaveProject, unreadCount, user, t, itemsToReceiveCount, project } = useProject();
-  const { logistics } = useLogistics();
-  const { unreadSocialCount, markSocialAsRead } = useSocial(); // Added
-  const { unreadMarketplaceCount, markMarketplaceAsRead } = useMarketplace(); // Added
+  const { currentDept, logout, leaveProject, user, t, project } = useProject();
+  const { markSocialAsRead } = useSocial(); // Added
+  const { markMarketplaceAsRead } = useMarketplace(); // Added
   const isMobile = useIsMobile();
+  const alerts = useAlertCounts();
+  const { phase, setPhase, canChangePhase, uiMode, setUiMode, isEssentialTab } = useUiExperience();
+  const [showMoreTools, setShowMoreTools] = React.useState(false);
 
 
   // Define Category Type
@@ -63,7 +73,8 @@ const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab, isOpen, onCl
     {
       title: 'Quotidien',
       items: [
-        { id: 'pdt-manager', label: 'Gestion des PDT', icon: CalendarRange, allowedDepts: ['PRODUCTION', 'Régie', 'Mise en Scène'] },
+        { id: 'pdt-manager', label: 'Plan de Travail (PDT)', icon: CalendarRange, allowedDepts: 'ALL' },
+        { id: 'retro-planning', label: 'Rétro-Planning', icon: CalendarClock, allowedDepts: 'ALL' },
         { id: 'orders', label: 'Gestion Commandes', icon: ClipboardList, allowedDepts: ['REGIE', 'Régie', 'PRODUCTION'] },
         { id: 'callsheets', label: 'Feuilles de Service', icon: FileText },
         { id: 'timesheet', label: "Feuilles d'heures", icon: Clock, allowedDepts: 'ALL' },
@@ -166,90 +177,167 @@ const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab, isOpen, onCl
         transform transition-transform duration-300 ease-in-out
         ${isOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'}
       `}>
-        <div className="p-6">
-          <h1 className="text-2xl font-bold bg-gradient-to-r from-green-400 to-emerald-500 bg-clip-text text-transparent">
-            Per-Set
-          </h1>
-          <p className="text-xs text-slate-400 mt-1 uppercase tracking-wider font-bold">{currentDept}</p>
+        <div className="p-5 pb-4 border-b border-slate-800/80 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h1 className="text-2xl font-bold bg-gradient-to-r from-green-400 to-emerald-500 bg-clip-text text-transparent">
+                Per-Set
+              </h1>
+              <p className="text-[11px] text-slate-400 mt-0.5 uppercase tracking-wider font-bold">{currentDept}</p>
+            </div>
+            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${PHASE_META[phase].badgeClass}`}>
+              {PHASE_META[phase].shortLabel}
+            </span>
+          </div>
+
+          {/* Phase selector (Prod / Admin) */}
+          {canChangePhase && (
+            <div className="grid grid-cols-3 gap-1 bg-slate-950/70 p-1 rounded-lg border border-slate-800">
+              {(['PREP', 'SHOOT', 'WRAP'] as ProjectPhase[]).map((p) => (
+                <button
+                  key={p}
+                  onClick={() => void setPhase(p)}
+                  className={`py-1 rounded text-[10px] font-bold transition-colors ${
+                    phase === p
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {PHASE_META[p].shortLabel}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Essential vs Complete Mode Toggle */}
+          <div className="grid grid-cols-2 gap-1 bg-slate-950/70 p-1 rounded-lg border border-slate-800">
+            <button
+              onClick={() => setUiMode('ESSENTIAL')}
+              className={`flex items-center justify-center gap-1 py-1 rounded text-[10px] font-bold transition-colors ${
+                uiMode === 'ESSENTIAL'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+              title="Affiche uniquement les outils essentiels de la phase en cours"
+            >
+              <Sparkles size={11} />
+              Essentiel
+            </button>
+            <button
+              onClick={() => setUiMode('COMPLETE')}
+              className={`flex items-center justify-center gap-1 py-1 rounded text-[10px] font-bold transition-colors ${
+                uiMode === 'COMPLETE'
+                  ? 'bg-slate-700 text-white'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+              title="Affiche tous les modules de l'application"
+            >
+              <SlidersHorizontal size={11} />
+              Complet
+            </button>
+          </div>
+
           {onOpenQuickCalendar && (
             <button
               onClick={() => {
                 onOpenQuickCalendar();
                 if (onClose) onClose();
               }}
-              className="mt-4 w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-bold bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 transition-colors"
+              className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-xs font-bold bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 transition-colors"
             >
               <CalendarPlus size={15} />
-              <span>+ Événement Google Agenda</span>
+              <span>+ Google Agenda</span>
             </button>
           )}
         </div>
 
-        <nav className="flex-1 px-4 overflow-y-auto space-y-6 pb-6">
-          {categories.map((cat, index) => {
-            const visibleItems = cat.items.filter(filterItem);
-            if (visibleItems.length === 0) return null;
+        <nav className="flex-1 px-4 pt-4 overflow-y-auto space-y-5 pb-6">
+          {(() => {
+            const renderNavButton = (item: Category['items'][0]) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              const badgeCount = item.id ? (alerts.byTab[item.id] || 0) : 0;
+
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => {
+                    if (item.id) setActiveTab(item.id);
+                    if (item.id === 'inter_marketplace') markMarketplaceAsRead();
+                    if (item.id === 'social') markSocialAsRead();
+                    if (onClose) onClose();
+                  }}
+                  className={`w-full flex items-center gap-3 px-4 py-2.5 rounded-lg transition-all duration-200 text-sm font-medium ${isActive
+                    ? 'bg-emerald-600/10 text-emerald-400 border border-emerald-500/20 shadow-sm'
+                    : 'text-slate-400 hover:bg-slate-800 hover:text-white border border-transparent'
+                    }`}
+                >
+                  <Icon size={18} />
+                  <span className="truncate">{item.label}</span>
+                  <AlertBadge count={badgeCount} className="ml-auto shrink-0" />
+                </button>
+              );
+            };
+
+            if (uiMode === 'COMPLETE') {
+              return categories.map((cat, index) => {
+                const visibleItems = cat.items.filter(filterItem);
+                if (visibleItems.length === 0) return null;
+
+                return (
+                  <div key={index}>
+                    <h3 className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-2 px-4">
+                      {cat.title}
+                    </h3>
+                    <div className="space-y-1">
+                      {visibleItems.map(renderNavButton)}
+                    </div>
+                  </div>
+                );
+              });
+            }
+
+            // ESSENTIAL MODE: Focus on active phase items (+ any item with active red alerts or currently open)
+            const allVisible = categories.flatMap((c) => c.items.filter(filterItem));
+            const primaryItems = allVisible.filter((item) => {
+              if (!item.id) return false;
+              const hasAlert = (alerts.byTab[item.id] || 0) > 0;
+              return isEssentialTab(item.id) || hasAlert || activeTab === item.id;
+            });
+            const secondaryItems = allVisible.filter(
+              (item) => item.id && !primaryItems.some((p) => p.id === item.id)
+            );
 
             return (
-              <div key={index}>
-                <h3 className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-2 px-4">
-                  {cat.title}
-                </h3>
-                <div className="space-y-1">
-                  {visibleItems.map((item) => {
-                    const Icon = item.icon;
-                    const isActive = activeTab === item.id;
-
-                    let badgeCount = 0;
-                    if (item.id === 'orders') badgeCount = unreadCount; // Moved from inventory
-                    if (item.id === 'inventory') badgeCount = itemsToReceiveCount; // Added for reception validation
-                    if (item.id === 'inter_marketplace') badgeCount = unreadMarketplaceCount; // Assume global badges go here? 
-                    // Or split? For now assign to global checks.
-                    if (item.id === 'social') badgeCount = unreadSocialCount;
-                    if (item.id === 'renforts' && currentDept === 'PRODUCTION' && project?.reinforcements) {
-                      badgeCount = project.reinforcements.reduce((acc: number, r) => {
-                        const staff = r.staff || [];
-                        return acc + staff.filter((s) => s.validationStatus === 'PENDING').length;
-                      }, 0);
-                    }
-                    if (item.id === 'logistics') {
-                      if (currentDept === 'REGIE' || currentDept === 'Régie') {
-                        // Régie sees count of recently approved items (validated by dept, awaiting Régie acknowledgment)
-                        badgeCount = (logistics || []).filter((r) => r.status === 'APPROVED').length;
-                      } else {
-                        // Other departments see count of items with pendingDate needing their validation
-                        badgeCount = (logistics || []).filter((r) => r.pendingDate && r.department === currentDept).length;
-                      }
-                    }
-
-                    return (
-                      <button
-                        key={item.id}
-                        onClick={() => {
-                          setActiveTab(item.id);
-                          if (item.id === 'inter_marketplace') markMarketplaceAsRead();
-                          if (item.id === 'social') markSocialAsRead();
-                          if (onClose) onClose();
-                        }}
-                        className={`w-full flex items-center gap-3 px-4 py-2.5 rounded-lg transition-all duration-200 text-sm font-medium ${isActive
-                          ? 'bg-emerald-600/10 text-emerald-400 border border-emerald-500/20 shadow-sm'
-                          : 'text-slate-400 hover:bg-slate-800 hover:text-white border border-transparent'
-                          }`}
-                      >
-                        <Icon size={18} />
-                        <span>{item.label}</span>
-                        {badgeCount > 0 && (
-                          <span className="ml-auto bg-red-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full min-w-[18px] text-center">
-                            {badgeCount}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
+              <>
+                <div>
+                  <h3 className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-2 px-4">
+                    Essentiels · {PHASE_META[phase].shortLabel}
+                  </h3>
+                  <div className="space-y-1">
+                    {primaryItems.map(renderNavButton)}
+                  </div>
                 </div>
-              </div>
+
+                {secondaryItems.length > 0 && (
+                  <div className="pt-2 border-t border-slate-800/80">
+                    <button
+                      onClick={() => setShowMoreTools((v) => !v)}
+                      className="w-full flex items-center justify-between px-4 py-2 text-xs font-bold text-slate-400 hover:text-white rounded-lg hover:bg-slate-800/60 transition-colors"
+                    >
+                      <span>Plus d'outils ({secondaryItems.length})</span>
+                      {showMoreTools ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                    </button>
+                    {showMoreTools && (
+                      <div className="mt-1 space-y-1 animate-in fade-in slide-in-from-top-1 duration-150">
+                        {secondaryItems.map(renderNavButton)}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
             );
-          })}
+          })()}
         </nav>
 
         <div className="p-4 border-t border-slate-800 space-y-2 bg-slate-900 z-10">

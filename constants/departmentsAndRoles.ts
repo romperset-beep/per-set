@@ -6,8 +6,9 @@ export const DEPARTMENTS_AND_ROLES: Record<Department | 'PRODUCTION', string[]> 
     'Cadreur(euse)',
     '1er(e) Assistant(e) Caméra (Pointeur)',
     '2ème Assistant(e) Caméra',
+    '3ème Assistant(e) Caméra',
     'Opérateur(trice) Steadicam / Drone',
-    'Vidéo Assist',
+    'Vidéo Assist / QTake',
     'Data Manager / DIT'
   ],
   [Department.LUMIERE]: [
@@ -86,6 +87,33 @@ export const DEPARTMENTS_AND_ROLES: Record<Department | 'PRODUCTION', string[]> 
     'Chef(fe) Accessoiriste',
     'Accessoiriste de plateau',
     'Accessoiriste de préparation'
+  ],
+  [Department.VFX]: [
+    'Producteur(trice) VFX',
+    'Superviseur(se) VFX',
+    'Coordinateur(trice) VFX',
+    'Opérateur(trice) Tracking / Lidar',
+    'Opérateur(trice) Temps-réel / Lievis',
+    'Superviseur(se) Digital Twin'
+  ],
+  [Department.SFX]: [
+    'Superviseur(se) SFX',
+    'Chef(fe) Effets Spéciaux',
+    'Assistant(e) SFX',
+    'Artificier(ère)'
+  ],
+  [Department.CASCADES]: [
+    'Action Designer',
+    'Régleur(se) cascades',
+    'Chef(fe) rigger',
+    'Assistant(e) rigger',
+    'Doublure cascades',
+    'Cascadeur(se)'
+  ],
+  [Department.ECOPROD]: [
+    "Coordinateur(trice) d'éco-production",
+    'Référent(e) RSE / Éco-production',
+    'Référent(e) VHSS'
   ],
   'PRODUCTION': [
     'Producteur(trice)',

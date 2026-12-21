@@ -12,7 +12,11 @@ export enum Department {
   COSTUME = 'Costume',
   MAQUILLAGE = 'Maquillage',
   COIFFURE = 'Coiffure',
-  ACCESSOIRE = 'Accessoire'
+  ACCESSOIRE = 'Accessoire',
+  VFX = 'VFX',
+  SFX = 'SFX',
+  CASCADES = 'Cascades',
+  ECOPROD = 'Éco-production'
 }
 
 export interface Notification {
@@ -224,6 +228,52 @@ export interface Project {
   mobilityLogs?: MobilityLog[];
   wasteLogs?: WasteLog[];
   trainingRecords?: TrainingRecord[];
+  retroPlanning?: RetroPlanningEvent[];
+  phase?: ProjectPhase;
+}
+
+export type ProjectPhase = 'PREP' | 'SHOOT' | 'WRAP';
+
+export type RetroPlanningCategory =
+  | 'URGENT'
+  | 'DECOUPAGE'
+  | 'CASTING'
+  | 'REPERAGE'
+  | 'REUNION'
+  | 'CASCADES'
+  | 'VFX'
+  | 'HMC'
+  | 'PROD'
+  | 'ESSAIS'
+  | 'TECH'
+  | 'TOURNAGE';
+
+export type RetroPlanningStatus = 'TODO' | 'IN_PROGRESS' | 'DONE';
+
+export interface RetroPlanningEvent {
+  id: string;
+  title: string;
+  startDate: string; // YYYY-MM-DD
+  endDate: string;   // YYYY-MM-DD
+  time?: string;     // e.g. "10h00 – 13h00"
+  category: RetroPlanningCategory;
+  department?: Department | 'PRODUCTION' | 'ALL';
+  location?: string;
+  participants?: string;
+  description?: string;
+  status?: RetroPlanningStatus;
+  alertNote?: string;
+  alertResolved?: boolean;
+  cameraFocus?: boolean;
+  version?: string;
+}
+
+export interface ReinforcementMember {
+  id: string;
+  name: string;
+  role?: string;
+  phone?: string;
+  email?: string;
 }
 
 export interface ReinforcementDetail {
@@ -232,6 +282,7 @@ export interface ReinforcementDetail {
   phone?: string;
   email?: string;
   role?: string; // Poste / Fonction
+  members?: ReinforcementMember[]; // Multi-person team (e.g., 2nd Unit)
   linkedSequenceId?: string; // Added: Link to PDT Sequence
   linkedLocation?: string; // New: Link to PDT Location (City/Lieu)
   linkType?: 'PRELIGHT' | 'DEMONTAGE' | 'SHOOTING'; // New: Type of link

@@ -58,7 +58,11 @@ export const DailyDashboard: React.FC<{ overrideDepartment?: string }> = ({ over
             'lumiere': ['electro', 'elec', 'electricien'],
             'machinerie': ['machino', 'grip', 'machiniste'],
             'decoration': ['deco', 'art'],
-            'son': ['sound', 'audio', 'perchman']
+            'son': ['sound', 'audio', 'perchman'],
+            'vfx': ['effetsvisuels', 'tracking', 'digitaltwin'],
+            'sfx': ['effetsspeciaux', 'mfx', 'pyro'],
+            'cascades': ['casc', 'stunt', 'stunts', 'rigger'],
+            'ecoproduction': ['ecoprod', 'rse']
         };
 
         const targetSynonyms = synonyms[target] || [];
@@ -73,12 +77,16 @@ export const DailyDashboard: React.FC<{ overrideDepartment?: string }> = ({ over
         return match ? sheet.departmentCallTimes[match] : null;
     };
 
-    // For Caméra department, build separate CAM 1 / CAM 2 times
+    // For Caméra department, build separate CAM 1 / CAM 2 / CAM 3 / 2ND UNIT times
     const isCameraDept = effectiveDept && effectiveDept.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '').startsWith('camera');
     const cam1Time = todayCallSheet?.departmentCallTimes?.['Caméra 1']
         || todayCallSheet?.departmentCallTimes?.['Caméra']
         || null;
     const cam2Time = todayCallSheet?.departmentCallTimes?.['Caméra 2'] || null;
+    const cam3Time = todayCallSheet?.departmentCallTimes?.['Caméra 3'] || null;
+    const secondUnitTime = todayCallSheet?.departmentCallTimes?.['2nd Unit']
+        || todayCallSheet?.departmentCallTimes?.['2ème Équipe']
+        || null;
 
     // Format Call Time
     const callTimeDisplay = useMemo(() => {
@@ -131,8 +139,8 @@ export const DailyDashboard: React.FC<{ overrideDepartment?: string }> = ({ over
                             {effectiveDept && (isCameraDept ? 'CONVOCATIONS CAMÉRA' : getDepartmentTime(todayCallSheet, effectiveDept) ? `CONVOCATION ${effectiveDept.toUpperCase()}` : 'P.A.T GÉNÉRAL')}
                         </div>
 
-                        {/* 2. Main Time Display (dual for Caméra) */}
-                        {isCameraDept && (cam1Time || cam2Time) ? (
+                        {/* 2. Main Time Display (multi-cam for Caméra) */}
+                        {isCameraDept && (cam1Time || cam2Time || cam3Time || secondUnitTime) ? (
                             <div className="flex flex-wrap justify-center gap-8 items-end mt-1">
                                 {cam1Time && (
                                     <div className="flex flex-col items-center">
@@ -144,6 +152,18 @@ export const DailyDashboard: React.FC<{ overrideDepartment?: string }> = ({ over
                                     <div className="flex flex-col items-center">
                                         <span className="text-slate-500 text-[10px] uppercase tracking-wider font-bold mb-1">CAM 2</span>
                                         <span className="font-black text-amber-400 tracking-tighter text-7xl md:text-8xl drop-shadow-2xl">{cam2Time}</span>
+                                    </div>
+                                )}
+                                {cam3Time && (
+                                    <div className="flex flex-col items-center">
+                                        <span className="text-slate-500 text-[10px] uppercase tracking-wider font-bold mb-1">CAM 3</span>
+                                        <span className="font-black text-sky-400 tracking-tighter text-7xl md:text-8xl drop-shadow-2xl">{cam3Time}</span>
+                                    </div>
+                                )}
+                                {secondUnitTime && (
+                                    <div className="flex flex-col items-center">
+                                        <span className="text-slate-500 text-[10px] uppercase tracking-wider font-bold mb-1">2ND UNIT</span>
+                                        <span className="font-black text-emerald-400 tracking-tighter text-7xl md:text-8xl drop-shadow-2xl">{secondUnitTime}</span>
                                     </div>
                                 )}
                             </div>

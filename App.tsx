@@ -13,6 +13,8 @@ import { SocialProvider } from './context/SocialContext';
 import { FallbackErrorBoundary } from './components/FallbackErrorBoundary';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { usePushNotifications } from './hooks/usePushNotifications';
+import { useAlertCounts } from './hooks/useAlertCounts';
+import { AlertBadge } from './components/AlertBadge';
 import { LoadingFallback } from './components/LoadingFallback';
 import { Bell, LogOut, User as UserIcon, Menu, Calendar, CalendarPlus, X, Check, Trash2, Settings, BellOff, CheckCircle, Loader2 } from 'lucide-react';
 import { Department } from './types';
@@ -58,6 +60,7 @@ const MarketplacePage = lazyImport(() => import('./components/MarketplacePage').
 const DepartmentOrders = lazyImport(() => import('./components/DepartmentOrders').then(m => ({ default: m.DepartmentOrders })));
 const SuperAdminStats = lazyImport(() => import('./components/SuperAdminStats').then(m => ({ default: m.SuperAdminStats })));
 const PDTManager = lazyImport(() => import('./components/PDTManager').then(m => ({ default: m.PDTManager })));
+const RetroPlanningCalendar = lazyImport(() => import('./components/RetroPlanningCalendar').then(m => ({ default: m.RetroPlanningCalendar })));
 const FoodDonationWidget = lazyImport(() => import('./components/FoodDonationWidget').then(m => ({ default: m.FoodDonationWidget })));
 const EcoprodChecklist = lazyImport(() => import('./components/EcoprodChecklist').then(m => ({ default: m.EcoprodChecklist })));
 const JustificatifsEcoprod = lazyImport(() => import('./components/JustificatifsEcoprod').then(m => ({ default: m.JustificatifsEcoprod })));
@@ -66,9 +69,7 @@ import { BetaTestBadge } from './components/BetaTestBadge';
 
 const AppContent: React.FC = () => {
 
-  const [activeTab, setActiveTab] = useState(() => {
-    return typeof window !== 'undefined' && window.innerWidth < 768 ? 'callsheet-summary' : 'dashboard';
-  });
+  const [activeTab, setActiveTab] = useState('dashboard');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isEditingDates, setIsEditingDates] = useState(false);
   const [isConfigModalOpen, setIsConfigModalOpen] = useState(false);
@@ -172,9 +173,8 @@ const AppContent: React.FC = () => {
 
 
 
-  // Global Notification Indicator
-  // Logic: Inventory Items (unreadCount) OR Social Posts (unreadSocialCount) OR Notifications (unreadNotificationCount)
-  const hasUnread = unreadCount > 0 || unreadSocialCount > 0 || unreadNotificationCount > 0;
+  // Global Notification Indicator (unified across all levels)
+  const alerts = useAlertCounts();
 
   // Filter notifications for display (Only unread? Or recent? Let's show unread + recent 5)
   // Actually, user wants to see "Red Dot" gone. So show unread first.
@@ -386,6 +386,8 @@ const AppContent: React.FC = () => {
           return <ProjectManager activeTab={activeTab} setActiveTab={setActiveTab} />;
         case 'pdt-manager':
           return <PDTManager />;
+        case 'retro-planning':
+          return <RetroPlanningCalendar />;
         case 'inventory':
           return <InventoryManager />;
         case 'orders':
@@ -483,9 +485,15 @@ const AppContent: React.FC = () => {
           <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 overflow-hidden">
             <button
               onClick={() => setIsSidebarOpen(true)}
-              className="md:hidden text-slate-400 hover:text-white shrink-0"
+              className="relative md:hidden text-slate-400 hover:text-white shrink-0 p-1"
+              title="Menu"
             >
               <Menu className="h-6 w-6" />
+              <AlertBadge
+                count={alerts.sidebarTotal}
+                size="xs"
+                className="absolute -top-0.5 -right-1 ring-2 ring-cinema-900"
+              />
             </button>
 
             {/* Beta Badge */}
@@ -646,12 +654,14 @@ const AppContent: React.FC = () => {
               <button
                 onClick={() => setShowNotifications(!showNotifications)}
                 className="relative p-2 text-slate-400 hover:text-white transition-colors rounded-full hover:bg-white/5"
-                title="Notifications"
+                title="Notifications et alertes"
               >
                 <Bell className="h-5 w-5" />
-                {hasUnread && (
-                  <span className="absolute top-1.5 right-1.5 h-2 w-2 bg-pink-500 rounded-full border-2 border-cinema-800 animate-pulse"></span>
-                )}
+                <AlertBadge
+                  count={alerts.bellTotal}
+                  size="xs"
+                  className="absolute -top-0.5 -right-0.5 ring-2 ring-cinema-800"
+                />
               </button>
 
               {/* Separator */}
@@ -806,11 +816,46 @@ const AppContent: React.FC = () => {
                   </div>
 
                   {!isSettingsOpen && (
-                    <div className="max-h-[300px] overflow-y-auto">
-                      {groupedNotifications.length === 0 ? (
-                        <div className="p-8 text-center text-slate-500 text-sm">
-                          Aucune notification récente.
+                    <div className="max-h-[360px] overflow-y-auto">
+                      {alerts.activeItems.length > 0 && (
+                        <div className="border-b border-cinema-700 bg-red-500/5">
+                          <div className="px-3 pt-2.5 pb-1 flex items-center justify-between">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-red-400">
+                              Alertes en attente
+                            </span>
+                            <AlertBadge count={alerts.totalActions} size="xs" />
+                          </div>
+                          <div className="divide-y divide-cinema-700/40">
+                            {alerts.activeItems.map((item) => (
+                              <button
+                                key={item.tab}
+                                onClick={() => {
+                                  setActiveTab(item.tab);
+                                  setShowNotifications(false);
+                                }}
+                                className="w-full flex items-center justify-between gap-2 px-3 py-2.5 text-left hover:bg-white/5 transition-colors"
+                              >
+                                <div className="min-w-0">
+                                  <p className="text-xs font-semibold text-white truncate">{item.label}</p>
+                                  <p className="text-[11px] text-red-300/90 truncate">{item.detail}</p>
+                                </div>
+                                <AlertBadge count={item.count} size="sm" className="shrink-0" />
+                              </button>
+                            ))}
+                          </div>
                         </div>
+                      )}
+
+                      {groupedNotifications.length === 0 ? (
+                        alerts.activeItems.length === 0 ? (
+                          <div className="p-8 text-center text-slate-500 text-sm">
+                            Aucune notification récente.
+                          </div>
+                        ) : (
+                          <div className="p-4 text-center text-slate-500 text-xs">
+                            Aucune autre notification récente.
+                          </div>
+                        )
                       ) : (
                         <div className="divide-y divide-cinema-700/50">
                           {groupedNotifications.map((n: any) => {

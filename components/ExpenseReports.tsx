@@ -5,6 +5,7 @@ import { ExpenseReport, ExpenseStatus } from '../types';
 import { FileText, CheckCircle2, XCircle, Clock, Receipt, Users, User, PlusCircle, ChevronDown, ChevronUp, Download, FolderOpen, Trash2 } from 'lucide-react';
 import { ExpenseReportModal } from './ExpenseReportModal';
 import { generateExpenseReportPDF, generateSummaryPDF } from '../services/pdfService';
+import { AlertBadge } from './AlertBadge';
 
 export const ExpenseReports: React.FC = () => {
     const { user } = useProject();
@@ -284,9 +285,10 @@ export const ExpenseReports: React.FC = () => {
                             </button>
                             <button
                                 onClick={() => setViewMode('TEAM')}
-                                className={`px-4 py-2 rounded-md text-sm font-medium transition-all ${viewMode === 'TEAM' ? 'bg-cinema-700 text-white shadow-sm' : 'text-slate-400 hover:text-white'}`}
+                                className={`relative flex items-center gap-2 px-4 py-2 rounded-md text-sm font-medium transition-all ${viewMode === 'TEAM' ? 'bg-cinema-700 text-white shadow-sm' : 'text-slate-400 hover:text-white'}`}
                             >
-                                Production
+                                <span>Production</span>
+                                <AlertBadge count={pendingReports.length} size="sm" />
                             </button>
                         </div>
                     )}

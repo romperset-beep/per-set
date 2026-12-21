@@ -1,6 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useProject } from '../context/ProjectContext';
-import { FileText, X, Check, LayoutGrid } from 'lucide-react';
+import { useTeam } from '../context/TeamContext';
+import { useLogistics } from '../context/LogisticsContext';
+import { FileText, X, Check, LayoutGrid, Upload, Loader2 } from 'lucide-react';
+import toast from 'react-hot-toast';
+import { Department, LogisticsRequest, Reinforcement } from '../types';
 
 interface ProjectConfigurationModalProps {
     isOpen: boolean;
@@ -8,9 +12,143 @@ interface ProjectConfigurationModalProps {
 }
 
 export const ProjectConfigurationModal: React.FC<ProjectConfigurationModalProps> = ({ isOpen, onClose }) => {
-    const { project, updateProjectDetails } = useProject();
+    const { project, updateProjectDetails, saveUserTemplate, addReinforcement } = useProject();
+    const { offlineMembers, addOfflineMember } = useTeam();
+    const { logistics, addLogisticsRequest } = useLogistics();
+    const [isImportingPack, setIsImportingPack] = useState(false);
 
     if (!isOpen) return null;
+
+    const handleImportProjectPack = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+
+        setIsImportingPack(true);
+        try {
+            const text = await file.text();
+            const pack = JSON.parse(text);
+            const summary: string[] = [];
+
+            // 1. Project details + PDT + Cast + Training records
+            const projectUpdates: Record<string, any> = {};
+            if (pack.projectDetails) {
+                Object.assign(projectUpdates, pack.projectDetails);
+            }
+            if (Array.isArray(pack.pdtDays) && pack.pdtDays.length > 0) {
+                projectUpdates.pdtDays = pack.pdtDays;
+                const shootCount = pack.pdtDays.filter((d: any) => d.type === 'SHOOT').length;
+                summary.push(`${shootCount} j. PDT`);
+            }
+            if (Array.isArray(pack.pdtSequences) && pack.pdtSequences.length > 0) {
+                projectUpdates.pdtSequences = pack.pdtSequences;
+            }
+            if (Array.isArray(pack.castMembers) && pack.castMembers.length > 0) {
+                projectUpdates.castMembers = pack.castMembers;
+                summary.push(`${pack.castMembers.length} rôles`);
+            }
+            if (Array.isArray(pack.trainingRecords) && pack.trainingRecords.length > 0) {
+                const existingIds = new Set((project.trainingRecords || []).map(r => r.id));
+                const merged = [
+                    ...(project.trainingRecords || []),
+                    ...pack.trainingRecords.filter((r: any) => !existingIds.has(r.id))
+                ];
+                projectUpdates.trainingRecords = merged;
+                summary.push(`${pack.trainingRecords.length} formations`);
+            }
+            if (Object.keys(projectUpdates).length > 0) {
+                await updateProjectDetails(projectUpdates);
+            }
+
+            // 2. Offline Members (Annuaire)
+            if (Array.isArray(pack.offlineMembers) && pack.offlineMembers.length > 0) {
+                const existingKeys = new Set(
+                    (offlineMembers || []).map(m => `${(m.firstName || '').toLowerCase()}|${(m.lastName || '').toLowerCase()}`)
+                );
+                let addedMembers = 0;
+                for (const m of pack.offlineMembers) {
+                    const key = `${(m.firstName || '').toLowerCase()}|${(m.lastName || '').toLowerCase()}`;
+                    if (existingKeys.has(key)) continue;
+                    await addOfflineMember({
+                        firstName: m.firstName || '',
+                        lastName: m.lastName || '',
+                        role: m.role || 'Technicien',
+                        department: m.department || Department.CAMERA,
+                        phone: m.phone || '',
+                        email: m.email || '',
+                        notes: m.notes || ''
+                    });
+                    existingKeys.add(key);
+                    addedMembers++;
+                }
+                if (addedMembers > 0) summary.push(`${addedMembers} contacts`);
+            }
+
+            // 3. Logistics Requests
+            if (Array.isArray(pack.logistics) && pack.logistics.length > 0) {
+                const existingLogKeys = new Set(
+                    (logistics || []).map(r => `${r.date}|${r.type}|${(r.description || '').toLowerCase()}`)
+                );
+                let addedLog = 0;
+                for (const item of pack.logistics) {
+                    const key = `${item.date}|${item.type || 'pickup'}|${String(item.description || '').toLowerCase()}`;
+                    if (existingLogKeys.has(key)) continue;
+                    const req: LogisticsRequest = {
+                        id: item.id || `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                        date: item.date,
+                        returnDate: item.returnDate,
+                        time: item.time || '09:00',
+                        returnTime: item.returnTime,
+                        department: item.department || Department.CAMERA,
+                        type: item.type || 'pickup',
+                        location: item.location || '',
+                        description: item.description || '',
+                        contact: item.contact || '',
+                        status: item.status || 'PENDING',
+                        vehicleType: item.vehicleType,
+                        linkedSequenceId: item.linkedSequenceId ?? null,
+                        linkedLocation: item.linkedLocation ?? null,
+                        linkType: item.linkType ?? null,
+                        autoUpdateDates: item.autoUpdateDates ?? true,
+                        dayOffset: item.dayOffset ?? 0
+                    };
+                    await addLogisticsRequest(req);
+                    existingLogKeys.add(key);
+                    addedLog++;
+                }
+                if (addedLog > 0) summary.push(`${addedLog} transports`);
+            }
+
+            // 4. User Templates (Matériel & Consommables)
+            if (Array.isArray(pack.templates) && pack.templates.length > 0) {
+                let addedTpl = 0;
+                for (const tpl of pack.templates) {
+                    if (!tpl.name || !Array.isArray(tpl.items)) continue;
+                    await saveUserTemplate(tpl.name, tpl.items, tpl.type || 'MATERIAL');
+                    addedTpl++;
+                }
+                if (addedTpl > 0) summary.push(`${addedTpl} listes`);
+            }
+
+            // 5. Reinforcements
+            if (Array.isArray(pack.reinforcements) && pack.reinforcements.length > 0) {
+                let addedRenf = 0;
+                for (const renf of pack.reinforcements) {
+                    if (!renf.date || !renf.department) continue;
+                    await addReinforcement(renf as Reinforcement);
+                    addedRenf++;
+                }
+                if (addedRenf > 0) summary.push(`${addedRenf} renforts`);
+            }
+
+            toast.success(`Pack projet importé : ${summary.join(' · ') || 'OK'}`);
+        } catch (err: any) {
+            console.error('Project pack import failed:', err);
+            toast.error(`Erreur import pack : ${err.message || 'JSON invalide'}`);
+        } finally {
+            setIsImportingPack(false);
+            e.target.value = '';
+        }
+    };
 
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4" onClick={onClose}>
@@ -195,6 +333,17 @@ export const ProjectConfigurationModal: React.FC<ProjectConfigurationModalProps>
                                 })}
                             />
                             <div className="w-11 h-6 bg-cinema-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
+                        </label>
+                    </div>
+                    <div className="flex items-center justify-between bg-cinema-900/50 p-4 rounded-lg border border-cinema-700 mt-3">
+                        <div>
+                            <span className="block text-white font-medium">Importer un Pack Projet (.json)</span>
+                            <span className="text-xs text-slate-400">Charge en 1 clic le PDT, l'annuaire, la logistique, les listes matériel/consos et les formations.</span>
+                        </div>
+                        <label className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg font-bold text-sm transition-colors cursor-pointer ${isImportingPack ? 'bg-slate-600 text-slate-300' : 'bg-emerald-600 hover:bg-emerald-500 text-white'}`}>
+                            {isImportingPack ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
+                            {isImportingPack ? 'Import...' : 'Importer Pack'}
+                            <input type="file" accept=".json" className="hidden" disabled={isImportingPack} onChange={handleImportProjectPack} />
                         </label>
                     </div>
                 </div>

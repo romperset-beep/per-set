@@ -2,9 +2,10 @@
 import React, { useState, useMemo } from 'react';
 import { useProject } from '../context/ProjectContext';
 import { useNotification } from '../context/NotificationContext'; // Added
-import { Department, Reinforcement, ReinforcementDetail } from '../types';
+import { Department, Reinforcement, ReinforcementDetail, ReinforcementMember } from '../types';
 import { ChevronLeft, ChevronRight, Plus, Calendar, Clock, MapPin, User, Truck, Phone, Mail, X, Trash2, Edit2, AlertCircle, Users, UserPlus, ChevronDown, Download, Check, ShieldCheck } from "lucide-react";
 import toast from 'react-hot-toast';
+import { AlertBadge } from './AlertBadge';
 
 export const RenfortsWidget: React.FC = () => {
     const { project, updateProjectDetails, user, currentDept, addReinforcement, updateReinforcement, deleteReinforcement } = useProject();
@@ -67,12 +68,21 @@ export const RenfortsWidget: React.FC = () => {
             target.setHours(0, 0, 0, 0);
             start.setHours(0, 0, 0, 0);
 
-            const diffTime = target.getTime() - start.getTime();
-            const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
+            // Align start to the Monday of that week
+            const day = start.getDay();
+            const diff = start.getDate() - day + (day === 0 ? -6 : 1);
+            const alignedStart = new Date(start);
+            alignedStart.setDate(diff);
+            alignedStart.setHours(0, 0, 0, 0);
+
+            // Use UTC for day difference calculation to avoid DST issues (23h/25h days)
+            const startUTC = Date.UTC(alignedStart.getFullYear(), alignedStart.getMonth(), alignedStart.getDate());
+            const targetUTC = Date.UTC(target.getFullYear(), target.getMonth(), target.getDate());
+            const diffDays = Math.floor((targetUTC - startUTC) / (1000 * 60 * 60 * 24));
             const weekNum = Math.floor(diffDays / 7) + 1;
 
-            const weekStart = new Date(start);
-            weekStart.setDate(start.getDate() + (weekNum - 1) * 7);
+            const weekStart = new Date(alignedStart);
+            weekStart.setDate(alignedStart.getDate() + (weekNum - 1) * 7);
             const weekEnd = new Date(weekStart);
             weekEnd.setDate(weekStart.getDate() + 6);
 
@@ -108,7 +118,7 @@ export const RenfortsWidget: React.FC = () => {
     };
 
     const groupedByWeek = useMemo(() => {
-        const groups: Record<string, { label: string, count: number, days: string[], start: Date }> = {};
+        const groups: Record<string, { label: string, count: number, pendingCount: number, days: string[], start: Date }> = {};
 
         // Find range of existing reinforcements
         const allDates = (project.reinforcements || []).map(r => r.date).sort();
@@ -123,12 +133,14 @@ export const RenfortsWidget: React.FC = () => {
                 groups[key] = {
                     label,
                     count: 0,
+                    pendingCount: 0,
                     days: [],
                     start // Store start date
                 };
             }
-            const staffCount = getStaffList(r).length;
-            groups[key].count += staffCount;
+            const staffList = getStaffList(r);
+            groups[key].count += staffList.length;
+            groups[key].pendingCount += staffList.filter(s => s.validationStatus === 'PENDING').length;
             if (!groups[key].days.includes(r.date)) groups[key].days.push(r.date);
         });
 
@@ -173,6 +185,7 @@ export const RenfortsWidget: React.FC = () => {
     const [newPhone, setNewPhone] = useState('');
     const [newEmail, setNewEmail] = useState('');
     const [newRole, setNewRole] = useState(''); // Added
+    const [showAdvancedRenfort, setShowAdvancedRenfort] = useState(false);
     const [linkedSequenceId, setLinkedSequenceId] = useState(''); // Added
     const [linkedLocation, setLinkedLocation] = useState(''); // Added
     const [locationScope, setLocationScope] = useState<'week' | 'all'>('week');
@@ -431,17 +444,33 @@ export const RenfortsWidget: React.FC = () => {
             const info = getWeekInfo(d);
             const staff = getStaffList(r);
             staff.forEach(s => {
-                rows.push({
-                    weekLabel: info.label,
-                    weekKey: info.key, // for debug/grouping
-                    weekStart: info.start.getTime(), // For sorting!
-                    date: r.date,
-                    dept: r.department,
-                    name: s.name,
-                    role: s.role || '', // Added
-                    phone: s.phone || '',
-                    email: s.email || ''
-                });
+                if (s.members && s.members.length > 0) {
+                    s.members.forEach(m => {
+                        rows.push({
+                            weekLabel: info.label,
+                            weekKey: info.key,
+                            weekStart: info.start.getTime(),
+                            date: r.date,
+                            dept: r.department,
+                            name: `${s.name} — ${m.name}`,
+                            role: m.role || s.role || '',
+                            phone: m.phone || '',
+                            email: m.email || ''
+                        });
+                    });
+                } else {
+                    rows.push({
+                        weekLabel: info.label,
+                        weekKey: info.key, // for debug/grouping
+                        weekStart: info.start.getTime(), // For sorting!
+                        date: r.date,
+                        dept: r.department,
+                        name: s.name,
+                        role: s.role || '', // Added
+                        phone: s.phone || '',
+                        email: s.email || ''
+                    });
+                }
             });
         });
 
@@ -482,6 +511,345 @@ export const RenfortsWidget: React.FC = () => {
     };
 
     const [viewingStaff, setViewingStaff] = useState<ReinforcementDetail | null>(null);
+    const [isEditingMainContact, setIsEditingMainContact] = useState(false);
+    const [editMainForm, setEditMainForm] = useState({ name: '', role: '', phone: '', email: '' });
+    const [isAddingMember, setIsAddingMember] = useState(false);
+    const [memberForm, setMemberForm] = useState({ name: '', role: '', phone: '', email: '' });
+
+    const closeViewingModal = () => {
+        setViewingStaff(null);
+        setIsEditingMainContact(false);
+        setIsAddingMember(false);
+        setMemberForm({ name: '', role: '', phone: '', email: '' });
+    };
+
+    const persistViewingStaff = async (updatedItem: ReinforcementDetail, successMsg: string) => {
+        const parent = (project.reinforcements || []).find(r =>
+            getStaffList(r).some(s => s.id === updatedItem.id)
+        );
+        if (!parent) {
+            toast.error('Impossible de retrouver ce renfort en base.');
+            return;
+        }
+        const updatedStaff = getStaffList(parent).map(s =>
+            s.id === updatedItem.id ? updatedItem : s
+        );
+        await addReinforcement({ ...parent, staff: updatedStaff });
+        setViewingStaff(updatedItem);
+        toast.success(successMsg);
+    };
+
+    const handleSaveMainContact = async () => {
+        if (!viewingStaff || !editMainForm.name.trim()) return;
+        await persistViewingStaff(
+            {
+                ...viewingStaff,
+                name: editMainForm.name.trim(),
+                role: editMainForm.role.trim(),
+                phone: editMainForm.phone.trim(),
+                email: editMainForm.email.trim()
+            },
+            'Fiche mise à jour !'
+        );
+        setIsEditingMainContact(false);
+    };
+
+    const handleAddTeamMember = async () => {
+        if (!viewingStaff || !memberForm.name.trim()) return;
+        const newMember: ReinforcementMember = {
+            id: `mem_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            name: memberForm.name.trim(),
+            role: memberForm.role.trim(),
+            phone: memberForm.phone.trim(),
+            email: memberForm.email.trim()
+        };
+        const updatedMembers = [...(viewingStaff.members || []), newMember];
+        await persistViewingStaff(
+            { ...viewingStaff, members: updatedMembers },
+            `${newMember.name} ajouté(e) à l'équipe !`
+        );
+        setMemberForm({ name: '', role: '', phone: '', email: '' });
+        setIsAddingMember(false);
+    };
+
+    const handleRemoveTeamMember = async (memberId: string) => {
+        if (!viewingStaff) return;
+        const updatedMembers = (viewingStaff.members || []).filter(m => m.id !== memberId);
+        await persistViewingStaff(
+            { ...viewingStaff, members: updatedMembers },
+            'Personne retirée de la liste.'
+        );
+    };
+
+    const renderStaffDetailsModal = () => {
+        if (!viewingStaff) return null;
+        const members = viewingStaff.members || [];
+        return (
+            <div
+                className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+                onClick={closeViewingModal}
+            >
+                <div
+                    className="bg-cinema-800 rounded-xl border border-cinema-700 shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 space-y-5 animate-in fade-in zoom-in-95"
+                    onClick={e => e.stopPropagation()}
+                >
+                    <div className="flex justify-between items-start gap-3">
+                        <div className="min-w-0">
+                            <h3 className="text-xl font-bold text-white truncate">{viewingStaff.name}</h3>
+                            <p className="text-sm text-slate-400">
+                                {members.length > 0 ? `Équipe renfort · ${members.length} personne${members.length > 1 ? 's' : ''}` : 'Détails du renfort'}
+                            </p>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                            <button
+                                onClick={() => {
+                                    setEditMainForm({
+                                        name: viewingStaff.name || '',
+                                        role: viewingStaff.role || '',
+                                        phone: viewingStaff.phone || '',
+                                        email: viewingStaff.email || ''
+                                    });
+                                    setIsEditingMainContact(v => !v);
+                                }}
+                                className="p-1.5 text-slate-400 hover:text-white hover:bg-cinema-700 rounded-lg transition-colors"
+                                title="Modifier la fiche principale"
+                            >
+                                <Edit2 className="h-4 w-4" />
+                            </button>
+                            <button onClick={closeViewingModal} className="p-1.5 text-slate-400 hover:text-white">
+                                <X className="h-5 w-5" />
+                            </button>
+                        </div>
+                    </div>
+
+                    {isEditingMainContact ? (
+                        <div className="p-4 bg-cinema-900 rounded-lg border border-indigo-500/40 space-y-3">
+                            <div className="text-xs font-bold text-indigo-300 uppercase">Modifier le renfort / contact principal</div>
+                            <input
+                                type="text"
+                                placeholder="Nom / Intitulé"
+                                value={editMainForm.name}
+                                onChange={e => setEditMainForm({ ...editMainForm, name: e.target.value })}
+                                className="w-full bg-cinema-800 border border-cinema-700 rounded-lg px-3 py-2 text-sm text-white"
+                            />
+                            <input
+                                type="text"
+                                placeholder="Poste / Description"
+                                value={editMainForm.role}
+                                onChange={e => setEditMainForm({ ...editMainForm, role: e.target.value })}
+                                className="w-full bg-cinema-800 border border-cinema-700 rounded-lg px-3 py-2 text-sm text-white"
+                            />
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <input
+                                    type="tel"
+                                    placeholder="Téléphone"
+                                    value={editMainForm.phone}
+                                    onChange={e => setEditMainForm({ ...editMainForm, phone: e.target.value })}
+                                    className="w-full bg-cinema-800 border border-cinema-700 rounded-lg px-3 py-2 text-sm text-white"
+                                />
+                                <input
+                                    type="email"
+                                    placeholder="Email"
+                                    value={editMainForm.email}
+                                    onChange={e => setEditMainForm({ ...editMainForm, email: e.target.value })}
+                                    className="w-full bg-cinema-800 border border-cinema-700 rounded-lg px-3 py-2 text-sm text-white"
+                                />
+                            </div>
+                            <div className="flex justify-end gap-2 pt-1">
+                                <button
+                                    onClick={() => setIsEditingMainContact(false)}
+                                    className="px-3 py-1.5 bg-cinema-700 hover:bg-cinema-600 text-slate-200 rounded-lg text-xs font-medium"
+                                >
+                                    Annuler
+                                </button>
+                                <button
+                                    onClick={handleSaveMainContact}
+                                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-bold flex items-center gap-1"
+                                >
+                                    <Check className="h-3.5 w-3.5" /> Enregistrer
+                                </button>
+                            </div>
+                        </div>
+                    ) : (
+                        <div className="space-y-3">
+                            {viewingStaff.role && (
+                                <div className="p-3 bg-indigo-500/10 rounded-lg border border-indigo-500/20 text-indigo-300 font-medium text-center text-sm">
+                                    {viewingStaff.role}
+                                </div>
+                            )}
+
+                            {(viewingStaff.phone || viewingStaff.email || members.length === 0) && (
+                                <div className="p-3.5 bg-cinema-900 rounded-lg border border-cinema-700 space-y-2.5">
+                                    {viewingStaff.phone ? (
+                                        <a href={`tel:${viewingStaff.phone}`} className="flex items-center gap-3 text-slate-200 hover:text-indigo-400 transition-colors text-sm">
+                                            <div className="p-1.5 bg-cinema-800 rounded-full text-indigo-400">
+                                                <Phone className="h-3.5 w-3.5" />
+                                            </div>
+                                            <span className="font-medium">{viewingStaff.phone}</span>
+                                        </a>
+                                    ) : (
+                                        <div className="flex items-center gap-3 text-slate-500 opacity-60 text-sm">
+                                            <div className="p-1.5 bg-cinema-800 rounded-full">
+                                                <Phone className="h-3.5 w-3.5" />
+                                            </div>
+                                            <span className="italic">Pas de téléphone principal</span>
+                                        </div>
+                                    )}
+
+                                    {viewingStaff.email ? (
+                                        <a href={`mailto:${viewingStaff.email}`} className="flex items-center gap-3 text-slate-200 hover:text-indigo-400 transition-colors text-sm">
+                                            <div className="p-1.5 bg-cinema-800 rounded-full text-indigo-400">
+                                                <Mail className="h-3.5 w-3.5" />
+                                            </div>
+                                            <span className="font-medium truncate">{viewingStaff.email}</span>
+                                        </a>
+                                    ) : (
+                                        <div className="flex items-center gap-3 text-slate-500 opacity-60 text-sm">
+                                            <div className="p-1.5 bg-cinema-800 rounded-full">
+                                                <Mail className="h-3.5 w-3.5" />
+                                            </div>
+                                            <span className="italic">Pas d'email principal</span>
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {/* MULTI-PERSON TEAM TABLE (ex: 2nd Unit, Rig IR, Essais...) */}
+                    <div className="space-y-3 pt-2 border-t border-cinema-700">
+                        <div className="flex items-center justify-between gap-2">
+                            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                                <Users className="h-4 w-4 text-indigo-400" />
+                                Personnes &amp; Coordonnées ({members.length})
+                            </h4>
+                            <button
+                                onClick={() => setIsAddingMember(v => !v)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold transition-colors"
+                            >
+                                <UserPlus className="h-3.5 w-3.5" />
+                                Ajouter une personne
+                            </button>
+                        </div>
+
+                        {isAddingMember && (
+                            <div className="p-3.5 bg-cinema-900 rounded-lg border border-emerald-500/40 space-y-2.5">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                    <input
+                                        type="text"
+                                        placeholder="Nom et Prénom *"
+                                        value={memberForm.name}
+                                        onChange={e => setMemberForm({ ...memberForm, name: e.target.value })}
+                                        className="w-full bg-cinema-800 border border-cinema-700 rounded-lg px-3 py-1.5 text-sm text-white"
+                                    />
+                                    <input
+                                        type="text"
+                                        placeholder="Poste (ex: 1er AC, 2e AC, Cadreur...)"
+                                        value={memberForm.role}
+                                        onChange={e => setMemberForm({ ...memberForm, role: e.target.value })}
+                                        className="w-full bg-cinema-800 border border-cinema-700 rounded-lg px-3 py-1.5 text-sm text-white"
+                                    />
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                    <input
+                                        type="tel"
+                                        placeholder="Téléphone"
+                                        value={memberForm.phone}
+                                        onChange={e => setMemberForm({ ...memberForm, phone: e.target.value })}
+                                        className="w-full bg-cinema-800 border border-cinema-700 rounded-lg px-3 py-1.5 text-sm text-white"
+                                    />
+                                    <input
+                                        type="email"
+                                        placeholder="Email"
+                                        value={memberForm.email}
+                                        onChange={e => setMemberForm({ ...memberForm, email: e.target.value })}
+                                        className="w-full bg-cinema-800 border border-cinema-700 rounded-lg px-3 py-1.5 text-sm text-white"
+                                    />
+                                </div>
+                                <div className="flex justify-end gap-2">
+                                    <button
+                                        onClick={() => setIsAddingMember(false)}
+                                        className="px-3 py-1 bg-cinema-700 hover:bg-cinema-600 text-slate-200 rounded-lg text-xs"
+                                    >
+                                        Annuler
+                                    </button>
+                                    <button
+                                        onClick={handleAddTeamMember}
+                                        disabled={!memberForm.name.trim()}
+                                        className="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded-lg text-xs font-bold flex items-center gap-1"
+                                    >
+                                        <Plus className="h-3.5 w-3.5" /> Ajouter
+                                    </button>
+                                </div>
+                            </div>
+                        )}
+
+                        {members.length > 0 ? (
+                            <div className="overflow-x-auto rounded-lg border border-cinema-700 bg-cinema-900">
+                                <table className="w-full text-left text-xs">
+                                    <thead className="bg-cinema-950/60 text-slate-400 uppercase text-[10px]">
+                                        <tr>
+                                            <th className="px-3 py-2">Nom / Poste</th>
+                                            <th className="px-3 py-2">Coordonnées</th>
+                                            <th className="px-2 py-2 w-8"></th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-cinema-700/60">
+                                        {members.map(m => (
+                                            <tr key={m.id} className="hover:bg-cinema-800/50">
+                                                <td className="px-3 py-2.5 align-top">
+                                                    <div className="font-bold text-white">{m.name}</div>
+                                                    {m.role && <div className="text-[11px] text-indigo-300">{m.role}</div>}
+                                                </td>
+                                                <td className="px-3 py-2.5 align-top space-y-1">
+                                                    {m.phone ? (
+                                                        <a href={`tel:${m.phone}`} className="flex items-center gap-1.5 text-slate-200 hover:text-indigo-400">
+                                                            <Phone className="h-3 w-3 text-indigo-400 flex-shrink-0" />
+                                                            <span>{m.phone}</span>
+                                                        </a>
+                                                    ) : (
+                                                        <span className="text-slate-500 italic block">Pas de tél.</span>
+                                                    )}
+                                                    {m.email && (
+                                                        <a href={`mailto:${m.email}`} className="flex items-center gap-1.5 text-slate-300 hover:text-indigo-400 truncate max-w-[180px]">
+                                                            <Mail className="h-3 w-3 text-indigo-400 flex-shrink-0" />
+                                                            <span className="truncate">{m.email}</span>
+                                                        </a>
+                                                    )}
+                                                </td>
+                                                <td className="px-2 py-2.5 align-top text-right">
+                                                    <button
+                                                        onClick={() => handleRemoveTeamMember(m.id)}
+                                                        className="p-1 text-slate-500 hover:text-red-400 transition-colors"
+                                                        title="Retirer cette personne"
+                                                    >
+                                                        <Trash2 className="h-3.5 w-3.5" />
+                                                    </button>
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        ) : (
+                            !isAddingMember && (
+                                <p className="text-xs text-slate-500 italic">
+                                    Clique sur « Ajouter une personne » pour renseigner plusieurs membres (ex. 1er AC, 2e AC, Cadreur, DIT d'une 2nd Unit) avec leurs téléphones et emails.
+                                </p>
+                            )
+                        )}
+                    </div>
+
+                    <button
+                        onClick={closeViewingModal}
+                        className="w-full py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-lg transition-colors"
+                    >
+                        Fermer
+                    </button>
+                </div>
+            </div>
+        );
+    };
 
     // --- RENDER ---
 
@@ -514,11 +882,11 @@ export const RenfortsWidget: React.FC = () => {
                         >
                             <ShieldCheck className="h-4 w-4" />
                             <span className="hidden md:inline">À Valider</span>
-                            {pendingValidationCount > 0 && (
-                                <span className="absolute -top-1 -right-1 h-5 w-5 bg-red-500 text-white text-xs font-bold rounded-full flex items-center justify-center border-2 border-cinema-800">
-                                    {pendingValidationCount}
-                                </span>
-                            )}
+                            <AlertBadge
+                                count={pendingValidationCount}
+                                size="sm"
+                                className="absolute -top-1.5 -right-1.5 ring-2 ring-cinema-800"
+                            />
                         </button>
                         <button
                             onClick={() => setViewMode('MY_TEAM')}
@@ -546,8 +914,15 @@ export const RenfortsWidget: React.FC = () => {
                                             {prodSelectedWeek === weekKey ? <ChevronDown className="h-5 w-5 text-indigo-400" /> : <ChevronRight className="h-5 w-5 text-slate-500" />}
                                             <span className="text-lg font-semibold text-white">{weekData.label}</span>
                                         </div>
-                                        <div className="bg-indigo-500/20 text-indigo-300 px-3 py-1 rounded-full text-sm font-bold">
-                                            {weekData.count} Renforts
+                                        <div className="flex items-center gap-2">
+                                            <AlertBadge
+                                                count={weekData.pendingCount}
+                                                size="sm"
+                                                title={`${weekData.pendingCount} demande(s) à valider cette semaine`}
+                                            />
+                                            <div className="bg-indigo-500/20 text-indigo-300 px-3 py-1 rounded-full text-sm font-bold">
+                                                {weekData.count} Renforts
+                                            </div>
                                         </div>
                                     </button>
 
@@ -570,6 +945,7 @@ export const RenfortsWidget: React.FC = () => {
 
                                                     const isExpanded = prodExpandedDays.includes(dateStr);
                                                     const dayCount = dayReinforcements.reduce((acc, r) => acc + getStaffList(r).length, 0);
+                                                    const dayPendingCount = dayReinforcements.reduce((acc, r) => acc + getStaffList(r).filter(s => s.validationStatus === 'PENDING').length, 0);
 
                                                     return (
                                                         <div key={dateStr} className="border-l border-cinema-700 ml-4 my-2">
@@ -583,6 +959,11 @@ export const RenfortsWidget: React.FC = () => {
                                                                         {dateObj.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'short' })}
                                                                     </span>
                                                                 </div>
+                                                                <AlertBadge
+                                                                    count={dayPendingCount}
+                                                                    size="sm"
+                                                                    title={`${dayPendingCount} demande(s) à valider ce jour`}
+                                                                />
                                                                 {dayCount > 0 && (
                                                                     <span className="text-xs text-slate-400 bg-cinema-800 px-2 py-0.5 rounded border border-cinema-700">
                                                                         {dayCount} prévu(s)
@@ -607,6 +988,7 @@ export const RenfortsWidget: React.FC = () => {
 
                                                                             const deptKey = `${dateStr}_${dept} `;
                                                                             const isDeptExpanded = prodExpandedDepts.includes(deptKey);
+                                                                            const deptPendingCount = staff.filter(s => s.validationStatus === 'PENDING').length;
 
                                                                             return (
                                                                                 <div key={dept} className="bg-cinema-800 rounded-lg border border-cinema-700">
@@ -618,6 +1000,11 @@ export const RenfortsWidget: React.FC = () => {
                                                                                             <span className="text-sm font-bold text-indigo-300 uppercase">{dept}</span>
                                                                                         </div>
                                                                                         <div className="flex items-center gap-2">
+                                                                                            <AlertBadge
+                                                                                                count={deptPendingCount}
+                                                                                                size="sm"
+                                                                                                title={`${deptPendingCount} demande(s) à valider`}
+                                                                                            />
                                                                                             <span className="text-xs font-bold text-white">{staff.length}</span>
                                                                                             <Users className="h-3 w-3 text-slate-400" />
                                                                                         </div>
@@ -785,74 +1172,7 @@ export const RenfortsWidget: React.FC = () => {
                 </div>
 
                 {/* RE-USING DETAILS MODAL HERE IF NEEDED, OR ITS GLOBAL */}
-                {viewingStaff && (
-                    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
-                        onClick={() => setViewingStaff(null)}
-                    >
-                        <div
-                            className="bg-cinema-800 rounded-xl border border-cinema-700 shadow-2xl w-full max-w-sm p-6 space-y-6 animate-in fade-in zoom-in-95"
-                            onClick={e => e.stopPropagation()}
-                        >
-                            <div className="flex justify-between items-start">
-                                <div>
-                                    <h3 className="text-xl font-bold text-white">{viewingStaff.name}</h3>
-                                    <p className="text-sm text-slate-400">Détails du renfort</p>
-                                </div>
-                                <button onClick={() => setViewingStaff(null)} className="text-slate-400 hover:text-white">
-                                    <X className="h-5 w-5" />
-                                </button>
-                            </div>
-
-                            <div className="space-y-4">
-                                {viewingStaff.role && (
-                                    <div className="p-3 bg-indigo-500/10 rounded-lg border border-indigo-500/20 text-indigo-300 font-medium text-center">
-                                        {viewingStaff.role}
-                                    </div>
-                                )}
-                                <div className="p-4 bg-cinema-900 rounded-lg border border-cinema-700 space-y-3">
-                                    {viewingStaff.phone ? (
-                                        <a href={`tel:${viewingStaff.phone}`} className="flex items-center gap-3 text-slate-200 hover:text-indigo-400 transition-colors">
-                                            <div className="p-2 bg-cinema-800 rounded-full text-indigo-400">
-                                                <Phone className="h-4 w-4" />
-                                            </div>
-                                            <span className="font-medium">{viewingStaff.phone}</span>
-                                        </a>
-                                    ) : (
-                                        <div className="flex items-center gap-3 text-slate-500 opacity-50">
-                                            <div className="p-2 bg-cinema-800 rounded-full">
-                                                <Phone className="h-4 w-4" />
-                                            </div>
-                                            <span className="italic">Pas de téléphone</span>
-                                        </div>
-                                    )}
-
-                                    {viewingStaff.email ? (
-                                        <a href={`mailto:${viewingStaff.email}`} className="flex items-center gap-3 text-slate-200 hover:text-indigo-400 transition-colors">
-                                            <div className="p-2 bg-cinema-800 rounded-full text-indigo-400">
-                                                <Mail className="h-4 w-4" />
-                                            </div>
-                                            <span className="font-medium truncate">{viewingStaff.email}</span>
-                                        </a>
-                                    ) : (
-                                        <div className="flex items-center gap-3 text-slate-500 opacity-50">
-                                            <div className="p-2 bg-cinema-800 rounded-full">
-                                                <Mail className="h-4 w-4" />
-                                            </div>
-                                            <span className="italic">Pas d'email</span>
-                                        </div>
-                                    )}
-                                </div>
-                            </div>
-
-                            <button
-                                onClick={() => setViewingStaff(null)}
-                                className="w-full py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-lg transition-colors"
-                            >
-                                Fermer
-                            </button>
-                        </div>
-                    </div>
-                )}
+                {renderStaffDetailsModal()}
             </div>
         );
     }
@@ -1316,75 +1636,7 @@ export const RenfortsWidget: React.FC = () => {
             </div>
 
             {/* DETAILS MODAL FOR STANDARD VIEW */}
-            {viewingStaff && (
-                <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
-                    onClick={() => setViewingStaff(null)}
-                >
-                    <div
-                        className="bg-cinema-800 rounded-xl border border-cinema-700 shadow-2xl w-full max-w-sm p-6 space-y-6 animate-in fade-in zoom-in-95"
-                        onClick={e => e.stopPropagation()}
-                    >
-                        <div className="flex justify-between items-start">
-                            <div>
-                                <h3 className="text-xl font-bold text-white">{viewingStaff.name}</h3>
-                                <p className="text-sm text-slate-400">Détails du renfort</p>
-                            </div>
-                            <button onClick={() => setViewingStaff(null)} className="text-slate-400 hover:text-white">
-                                <X className="h-5 w-5" />
-                            </button>
-                        </div>
-
-                        <div className="space-y-4">
-                            {viewingStaff.role && (
-                                <div className="p-3 bg-indigo-500/10 rounded-lg border border-indigo-500/20 text-indigo-300 font-medium text-center">
-                                    {viewingStaff.role}
-                                </div>
-                            )}
-
-                            <div className="p-4 bg-cinema-900 rounded-lg border border-cinema-700 space-y-3">
-                                {viewingStaff.phone ? (
-                                    <a href={`tel:${viewingStaff.phone}`} className="flex items-center gap-3 text-slate-200 hover:text-indigo-400 transition-colors">
-                                        <div className="p-2 bg-cinema-800 rounded-full text-indigo-400">
-                                            <Phone className="h-4 w-4" />
-                                        </div>
-                                        <span className="font-medium">{viewingStaff.phone}</span>
-                                    </a>
-                                ) : (
-                                    <div className="flex items-center gap-3 text-slate-500 opacity-50">
-                                        <div className="p-2 bg-cinema-800 rounded-full">
-                                            <Phone className="h-4 w-4" />
-                                        </div>
-                                        <span className="italic">Pas de téléphone</span>
-                                    </div>
-                                )}
-
-                                {viewingStaff.email ? (
-                                    <a href={`mailto:${viewingStaff.email}`} className="flex items-center gap-3 text-slate-200 hover:text-indigo-400 transition-colors">
-                                        <div className="p-2 bg-cinema-800 rounded-full text-indigo-400">
-                                            <Mail className="h-4 w-4" />
-                                        </div>
-                                        <span className="font-medium truncate">{viewingStaff.email}</span>
-                                    </a>
-                                ) : (
-                                    <div className="flex items-center gap-3 text-slate-500 opacity-50">
-                                        <div className="p-2 bg-cinema-800 rounded-full">
-                                            <Mail className="h-4 w-4" />
-                                        </div>
-                                        <span className="italic">Pas d'email</span>
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-
-                        <button
-                            onClick={() => setViewingStaff(null)}
-                            className="w-full py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-lg transition-colors"
-                        >
-                            Fermer
-                        </button>
-                    </div>
-                </div>
-            )}
+            {renderStaffDetailsModal()}
 
             {/* Modal for Adding Renfort */}
             {addingToDate && (
@@ -1407,247 +1659,258 @@ export const RenfortsWidget: React.FC = () => {
                             {new Date(addingToDate).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}
                         </div>
 
-                        {/* Sequence Link */}
-                        <div className="space-y-2">
-                            <label className="text-sm font-medium text-slate-300">Lier à une Séquence (Optionnel)</label>
-                            <select
-                                className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-3 py-2.5 text-white focus:outline-none focus:border-indigo-500"
-                                value={linkedSequenceId}
-                                onChange={e => {
-                                    const newSeqId = e.target.value;
-                                    setLinkedSequenceId(newSeqId);
-
-                                    if (newSeqId && project.pdtSequences) {
-                                        const seq = project.pdtSequences.find(s => s.id === newSeqId);
-                                        if (seq) {
-                                            // Auto-Update Logic: Same Day
-                                            setAddingToDate(seq.date);
-                                        }
-                                    }
-                                }}
-                            >
-                                <option value="">Aucune séquence liée</option>
-                                {(project.pdtSequences || [])
-                                    .filter(seq => seq.date === addingToDate)
-                                    .sort((a, b) => {
-                                        if (a.date !== b.date) return a.date.localeCompare(b.date);
-                                        return a.id.localeCompare(b.id, undefined, { numeric: true });
-                                    })
-                                    .map(seq => (
-                                        <option key={seq.id} value={seq.id}>
-                                            {seq.id} - {new Date(seq.date).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })} ({seq.decor})
-                                        </option>
-                                    ))}
-                            </select>
-                            {linkedSequenceId && (
-                                <p className="text-xs text-indigo-300 italic">
-                                    La date a été ajustée automatiquement à celle de la séquence.
-                                </p>
-                            )}
-                        </div>
-
-                        {/* Location Link (New) */}
-                        <div className="space-y-4 bg-cinema-900/50 p-3 rounded-lg border border-cinema-700">
-                            <div className="space-y-2">
-                                <label className="text-sm font-medium text-slate-300">Lier à un Lieu (PDT)</label>
-                                <select
-                                    className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-3 py-2.5 text-white focus:outline-none focus:border-indigo-500"
-                                    value={linkedLocation}
-                                    onChange={e => {
-                                        setLinkedLocation(e.target.value);
-                                        setLinkedSequenceId(''); // Reset seq if location selected
-                                    }}
-                                >
-                                    <option value="">-- Aucun lieu lié --</option>
-                                    {(() => {
-                                        // Show the location planned for the selected day first
-                                        const dayLoc = addingToDate && project.pdtDays
-                                            ? project.pdtDays.find(d => d.date === addingToDate)
-                                            : null;
-                                        const dayLocation = dayLoc?.linkedLocation || dayLoc?.location;
-
-                                        if (dayLocation && dayLocation !== 'OFF' && dayLocation !== 'VACANCES') {
-                                            // Show only the day's location as suggestion
-                                            return <option key={dayLocation} value={dayLocation}>{dayLocation} (prévu ce jour)</option>;
-                                        }
-
-                                        // Fallback: show all locations if no PDT match for this day
-                                        return Array.from(new Set((project.pdtDays || [])
-                                            .map(d => d.linkedLocation || d.location)
-                                            .filter(l => l && l !== 'OFF' && l !== 'VACANCES')))
-                                            .sort()
-                                            .map(loc => (
-                                                <option key={loc} value={loc}>{loc}</option>
-                                            ));
-                                    })()}
-                                </select>
-
-                                {/* Scope selector: week vs all */}
-                                {linkedLocation && (() => {
-                                    const allLocDays = (project.pdtDays || []).filter(d =>
-                                        (d.linkedLocation === linkedLocation || d.location === linkedLocation)
-                                    );
-                                    // Only show scope selector if the location appears in multiple non-consecutive blocks
-                                    if (allLocDays.length <= 1) return null;
-                                    const sorted = [...allLocDays].sort((a, b) => a.date.localeCompare(b.date));
-                                    let hasGap = false;
-                                    for (let i = 1; i < sorted.length; i++) {
-                                        const diff = Math.round((new Date(sorted[i].date).getTime() - new Date(sorted[i - 1].date).getTime()) / 86400000);
-                                        if (diff > 3) { hasGap = true; break; }
-                                    }
-                                    if (!hasGap) return null;
-                                    return (
-                                        <div className="flex gap-2 mt-2">
-                                            <button
-                                                type="button"
-                                                onClick={() => setLocationScope('week')}
-                                                className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-bold transition-all ${locationScope === 'week'
-                                                    ? 'bg-indigo-600 text-white'
-                                                    : 'bg-cinema-900 text-slate-400 border border-cinema-700 hover:text-white'
-                                                    }`}
-                                            >
-                                                Cette semaine
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => setLocationScope('all')}
-                                                className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-bold transition-all ${locationScope === 'all'
-                                                    ? 'bg-indigo-600 text-white'
-                                                    : 'bg-cinema-900 text-slate-400 border border-cinema-700 hover:text-white'
-                                                    }`}
-                                            >
-                                                Tout le tournage
-                                            </button>
-                                        </div>
-                                    );
-                                })()}
-                            </div>
-
-                            {linkedLocation && (
-                                <div className="space-y-3 animate-in fade-in slide-in-from-top-2">
-                                    <label className="text-sm font-medium text-slate-300">Phase(s) à ajouter</label>
-                                    <div className="grid grid-cols-2 gap-4">
-                                        {/* PRELIGHT CHECKBOX */}
-                                        <div className={`p-3 rounded-lg border transition-all ${selectedPhases.PRELIGHT ? 'bg-amber-500/10 border-amber-500' : 'bg-cinema-900 border-cinema-700'}`}>
-                                            <div className="flex items-center gap-3 mb-2">
-                                                <input
-                                                    type="checkbox"
-                                                    id="phase-prelight"
-                                                    className="w-4 h-4 rounded border-slate-600 bg-slate-800 text-amber-500 focus:ring-amber-500"
-                                                    checked={selectedPhases.PRELIGHT}
-                                                    onChange={e => setSelectedPhases(prev => ({ ...prev, PRELIGHT: e.target.checked }))}
-                                                />
-                                                <label htmlFor="phase-prelight" className="text-sm font-bold text-white cursor-pointer select-none">
-                                                    Prépa / Prelight
-                                                </label>
-                                            </div>
-                                            {selectedPhases.PRELIGHT && (
-                                                <div className="pl-7">
-                                                    <label className="text-xs text-slate-400 block mb-1">Durée (Jours avant)</label>
-                                                    <input
-                                                        type="number"
-                                                        min="1"
-                                                        className="w-full bg-cinema-800 border border-cinema-600 rounded px-2 py-1 text-white text-sm focus:border-amber-500 outline-none"
-                                                        value={durations.PRELIGHT}
-                                                        onChange={e => setDurations(prev => ({ ...prev, PRELIGHT: parseInt(e.target.value) || 1 }))}
-                                                    />
-                                                </div>
-                                            )}
-                                        </div>
-
-                                        {/* DEMONTAGE CHECKBOX */}
-                                        <div className={`p-3 rounded-lg border transition-all ${selectedPhases.DEMONTAGE ? 'bg-red-500/10 border-red-500' : 'bg-cinema-900 border-cinema-700'}`}>
-                                            <div className="flex items-center gap-3 mb-2">
-                                                <input
-                                                    type="checkbox"
-                                                    id="phase-demontage"
-                                                    className="w-4 h-4 rounded border-slate-600 bg-slate-800 text-red-500 focus:ring-red-500"
-                                                    checked={selectedPhases.DEMONTAGE}
-                                                    onChange={e => setSelectedPhases(prev => ({ ...prev, DEMONTAGE: e.target.checked }))}
-                                                />
-                                                <label htmlFor="phase-demontage" className="text-sm font-bold text-white cursor-pointer select-none">
-                                                    Démontage
-                                                </label>
-                                            </div>
-                                            {selectedPhases.DEMONTAGE && (
-                                                <div className="pl-7">
-                                                    <label className="text-xs text-slate-400 block mb-1">Durée (Jours après)</label>
-                                                    <input
-                                                        type="number"
-                                                        min="1"
-                                                        className="w-full bg-cinema-800 border border-cinema-600 rounded px-2 py-1 text-white text-sm focus:border-red-500 outline-none"
-                                                        value={durations.DEMONTAGE}
-                                                        onChange={e => setDurations(prev => ({ ...prev, DEMONTAGE: parseInt(e.target.value) || 1 }))}
-                                                    />
-                                                </div>
-                                            )}
-                                        </div>
-                                    </div>
-                                </div>
-                            )}
-                        </div>
-
+                        {/* 2 ESSENTIAL FIELDS UP FRONT */}
                         <div className="space-y-4">
-                            <div className="space-y-2">
-                                <label className="text-sm font-medium text-slate-300">Nom Complet <span className="text-red-400">*</span></label>
+                            <div className="space-y-1.5">
+                                <label className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                                    1. Nom Complet (ou Équipe) <span className="text-red-400">*</span>
+                                </label>
                                 <div className="relative">
-                                    <User className="h-4 w-4 absolute left-3 top-3 text-slate-500" />
+                                    <User className="h-4 w-4 absolute left-3 top-3 text-indigo-400" />
                                     <input
                                         autoFocus
                                         type="text"
-                                        placeholder="Ex: Thomas Dubreuil, Marie..."
+                                        placeholder="Ex: Thomas Dubreuil, Équipe 2nd Unit..."
                                         className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-4 py-2.5 pl-10 text-white focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all placeholder:text-slate-600"
                                         value={newName}
                                         onChange={e => setNewName(e.target.value)}
+                                        onKeyDown={e => {
+                                            if (e.key === 'Enter' && newName.trim()) handleAddReinforcement(addingToDate);
+                                        }}
                                     />
-                                    <p className="text-xs text-slate-500 mt-1">Séparez les noms par une virgule pour en ajouter plusieurs.</p>
+                                    <p className="text-[11px] text-slate-500 mt-1">Séparez par une virgule pour ajouter plusieurs personnes d'un coup.</p>
                                 </div>
                             </div>
 
-                            <div className="space-y-2">
-                                <label className="text-sm font-medium text-slate-300">Poste</label>
-                                <div className="relative">
-                                    <input
-                                        type="text"
-                                        placeholder="Ex: Électricien, Assistant..."
-                                        className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-4 py-2.5 text-white focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all placeholder:text-slate-600"
-                                        value={newRole}
-                                        onChange={e => setNewRole(e.target.value)}
-                                    />
-                                </div>
+                            <div className="space-y-1.5">
+                                <label className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                                    2. Poste / Fonction
+                                </label>
+                                <input
+                                    type="text"
+                                    placeholder="Ex: 2e AC, Électricien, Machiniste..."
+                                    className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-4 py-2.5 text-white focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all placeholder:text-slate-600"
+                                    value={newRole}
+                                    onChange={e => setNewRole(e.target.value)}
+                                    onKeyDown={e => {
+                                        if (e.key === 'Enter' && newName.trim()) handleAddReinforcement(addingToDate);
+                                    }}
+                                />
                             </div>
+                        </div>
 
-                            <div className="grid grid-cols-2 gap-4">
-                                <div className="space-y-2">
-                                    <label className="text-sm font-medium text-slate-300">Téléphone</label>
-                                    <div className="relative">
-                                        <Phone className="h-4 w-4 absolute left-3 top-3 text-slate-500" />
-                                        <input
-                                            type="tel"
-                                            placeholder="06 12..."
-                                            className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-4 py-2.5 pl-10 text-white focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all placeholder:text-slate-600"
-                                            value={newPhone}
-                                            onChange={e => setNewPhone(e.target.value)}
-                                        />
+                        {/* COLLAPSIBLE ADVANCED OPTIONS (Contact + PDT Sequence / Location / Phases) */}
+                        <div className="border border-cinema-700 rounded-xl overflow-hidden bg-cinema-900/30">
+                            <button
+                                type="button"
+                                onClick={() => setShowAdvancedRenfort(v => !v)}
+                                className="w-full flex items-center justify-between px-3.5 py-2.5 text-xs font-bold text-slate-300 hover:text-white hover:bg-cinema-800/60 transition-colors"
+                            >
+                                <span>
+                                    + Options avancées (Tél, Email, Lier au PDT
+                                    {linkedSequenceId ? ` · SEQ ${linkedSequenceId}` : ''}
+                                    {linkedLocation ? ` · ${linkedLocation}` : ''})
+                                </span>
+                                <ChevronDown className={`h-4 w-4 transition-transform ${showAdvancedRenfort ? 'rotate-180 text-indigo-400' : 'text-slate-500'}`} />
+                            </button>
+
+                            {showAdvancedRenfort && (
+                                <div className="p-3.5 pt-2 border-t border-cinema-700/70 space-y-4 animate-in fade-in slide-in-from-top-1 duration-150">
+                                    {/* Contact */}
+                                    <div className="grid grid-cols-2 gap-3">
+                                        <div className="space-y-1">
+                                            <label className="text-xs font-medium text-slate-400">Téléphone</label>
+                                            <div className="relative">
+                                                <Phone className="h-3.5 w-3.5 absolute left-3 top-3 text-slate-500" />
+                                                <input
+                                                    type="tel"
+                                                    placeholder="06 12..."
+                                                    className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-3 py-2 pl-9 text-sm text-white focus:outline-none focus:border-indigo-500 placeholder:text-slate-600"
+                                                    value={newPhone}
+                                                    onChange={e => setNewPhone(e.target.value)}
+                                                />
+                                            </div>
+                                        </div>
+                                        <div className="space-y-1">
+                                            <label className="text-xs font-medium text-slate-400">Email</label>
+                                            <div className="relative">
+                                                <Mail className="h-3.5 w-3.5 absolute left-3 top-3 text-slate-500" />
+                                                <input
+                                                    type="email"
+                                                    placeholder="contact@..."
+                                                    className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-3 py-2 pl-9 text-sm text-white focus:outline-none focus:border-indigo-500 placeholder:text-slate-600"
+                                                    value={newEmail}
+                                                    onChange={e => setNewEmail(e.target.value)}
+                                                    onKeyDown={e => {
+                                                        if (e.key === 'Enter' && newName.trim()) handleAddReinforcement(addingToDate);
+                                                    }}
+                                                />
+                                            </div>
+                                        </div>
                                     </div>
-                                </div>
-                                <div className="space-y-2">
-                                    <label className="text-sm font-medium text-slate-300">Email</label>
-                                    <div className="relative">
-                                        <Mail className="h-4 w-4 absolute left-3 top-3 text-slate-500" />
-                                        <input
-                                            type="email"
-                                            placeholder="contact@..."
-                                            className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-4 py-2.5 pl-10 text-white focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all placeholder:text-slate-600"
-                                            value={newEmail}
-                                            onChange={e => setNewEmail(e.target.value)}
-                                            onKeyDown={e => {
-                                                if (e.key === 'Enter' && newName.trim()) handleAddReinforcement(addingToDate);
+
+                                    {/* Sequence Link */}
+                                    <div className="space-y-1.5">
+                                        <label className="text-xs font-medium text-slate-400">Lier à une Séquence (PDT)</label>
+                                        <select
+                                            className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
+                                            value={linkedSequenceId}
+                                            onChange={e => {
+                                                const newSeqId = e.target.value;
+                                                setLinkedSequenceId(newSeqId);
+
+                                                if (newSeqId && project.pdtSequences) {
+                                                    const seq = project.pdtSequences.find(s => s.id === newSeqId);
+                                                    if (seq) {
+                                                        setAddingToDate(seq.date);
+                                                    }
+                                                }
                                             }}
-                                        />
+                                        >
+                                            <option value="">Aucune séquence liée</option>
+                                            {(project.pdtSequences || [])
+                                                .filter(seq => seq.date === addingToDate)
+                                                .sort((a, b) => {
+                                                    if (a.date !== b.date) return a.date.localeCompare(b.date);
+                                                    return a.id.localeCompare(b.id, undefined, { numeric: true });
+                                                })
+                                                .map(seq => (
+                                                    <option key={seq.id} value={seq.id}>
+                                                        {seq.id} - {new Date(seq.date).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })} ({seq.decor})
+                                                    </option>
+                                                ))}
+                                        </select>
+                                    </div>
+
+                                    {/* Location Link */}
+                                    <div className="space-y-3 bg-cinema-900/50 p-3 rounded-lg border border-cinema-700">
+                                        <div className="space-y-1.5">
+                                            <label className="text-xs font-medium text-slate-400">Lier à un Lieu (PDT)</label>
+                                            <select
+                                                className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-indigo-500"
+                                                value={linkedLocation}
+                                                onChange={e => {
+                                                    setLinkedLocation(e.target.value);
+                                                    setLinkedSequenceId('');
+                                                }}
+                                            >
+                                                <option value="">-- Aucun lieu lié --</option>
+                                                {(() => {
+                                                    const dayLoc = addingToDate && project.pdtDays
+                                                        ? project.pdtDays.find(d => d.date === addingToDate)
+                                                        : null;
+                                                    const dayLocation = dayLoc?.linkedLocation || dayLoc?.location;
+
+                                                    if (dayLocation && dayLocation !== 'OFF' && dayLocation !== 'VACANCES') {
+                                                        return <option key={dayLocation} value={dayLocation}>{dayLocation} (prévu ce jour)</option>;
+                                                    }
+
+                                                    return Array.from(new Set((project.pdtDays || [])
+                                                        .map(d => d.linkedLocation || d.location)
+                                                        .filter(l => l && l !== 'OFF' && l !== 'VACANCES')))
+                                                        .sort()
+                                                        .map(loc => (
+                                                            <option key={loc} value={loc}>{loc}</option>
+                                                        ));
+                                                })()}
+                                            </select>
+
+                                            {linkedLocation && (() => {
+                                                const allLocDays = (project.pdtDays || []).filter(d =>
+                                                    (d.linkedLocation === linkedLocation || d.location === linkedLocation)
+                                                );
+                                                if (allLocDays.length <= 1) return null;
+                                                const sorted = [...allLocDays].sort((a, b) => a.date.localeCompare(b.date));
+                                                let hasGap = false;
+                                                for (let i = 1; i < sorted.length; i++) {
+                                                    const diff = Math.round((new Date(sorted[i].date).getTime() - new Date(sorted[i - 1].date).getTime()) / 86400000);
+                                                    if (diff > 3) { hasGap = true; break; }
+                                                }
+                                                if (!hasGap) return null;
+                                                return (
+                                                    <div className="flex gap-2 mt-2">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setLocationScope('week')}
+                                                            className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-bold transition-all ${locationScope === 'week'
+                                                                ? 'bg-indigo-600 text-white'
+                                                                : 'bg-cinema-900 text-slate-400 border border-cinema-700 hover:text-white'
+                                                                }`}
+                                                        >
+                                                            Cette semaine
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setLocationScope('all')}
+                                                            className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-bold transition-all ${locationScope === 'all'
+                                                                ? 'bg-indigo-600 text-white'
+                                                                : 'bg-cinema-900 text-slate-400 border border-cinema-700 hover:text-white'
+                                                                }`}
+                                                        >
+                                                            Tout le tournage
+                                                        </button>
+                                                    </div>
+                                                );
+                                            })()}
+                                        </div>
+
+                                        {linkedLocation && (
+                                            <div className="space-y-2">
+                                                <label className="text-xs font-medium text-slate-400">Phase(s) à ajouter</label>
+                                                <div className="grid grid-cols-2 gap-3">
+                                                    <div className={`p-2.5 rounded-lg border transition-all ${selectedPhases.PRELIGHT ? 'bg-amber-500/10 border-amber-500' : 'bg-cinema-900 border-cinema-700'}`}>
+                                                        <div className="flex items-center gap-2 mb-1.5">
+                                                            <input
+                                                                type="checkbox"
+                                                                id="phase-prelight"
+                                                                className="w-4 h-4 rounded border-slate-600 bg-slate-800 text-amber-500"
+                                                                checked={selectedPhases.PRELIGHT}
+                                                                onChange={e => setSelectedPhases(prev => ({ ...prev, PRELIGHT: e.target.checked }))}
+                                                            />
+                                                            <label htmlFor="phase-prelight" className="text-xs font-bold text-white cursor-pointer">
+                                                                Prépa / Prelight
+                                                            </label>
+                                                        </div>
+                                                        {selectedPhases.PRELIGHT && (
+                                                            <input
+                                                                type="number"
+                                                                min="1"
+                                                                className="w-full bg-cinema-800 border border-cinema-600 rounded px-2 py-1 text-white text-xs"
+                                                                value={durations.PRELIGHT}
+                                                                onChange={e => setDurations(prev => ({ ...prev, PRELIGHT: parseInt(e.target.value) || 1 }))}
+                                                            />
+                                                        )}
+                                                    </div>
+
+                                                    <div className={`p-2.5 rounded-lg border transition-all ${selectedPhases.DEMONTAGE ? 'bg-red-500/10 border-red-500' : 'bg-cinema-900 border-cinema-700'}`}>
+                                                        <div className="flex items-center gap-2 mb-1.5">
+                                                            <input
+                                                                type="checkbox"
+                                                                id="phase-demontage"
+                                                                className="w-4 h-4 rounded border-slate-600 bg-slate-800 text-red-500"
+                                                                checked={selectedPhases.DEMONTAGE}
+                                                                onChange={e => setSelectedPhases(prev => ({ ...prev, DEMONTAGE: e.target.checked }))}
+                                                            />
+                                                            <label htmlFor="phase-demontage" className="text-xs font-bold text-white cursor-pointer">
+                                                                Démontage
+                                                            </label>
+                                                        </div>
+                                                        {selectedPhases.DEMONTAGE && (
+                                                            <input
+                                                                type="number"
+                                                                min="1"
+                                                                className="w-full bg-cinema-800 border border-cinema-600 rounded px-2 py-1 text-white text-xs"
+                                                                value={durations.DEMONTAGE}
+                                                                onChange={e => setDurations(prev => ({ ...prev, DEMONTAGE: parseInt(e.target.value) || 1 }))}
+                                                            />
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        )}
                                     </div>
                                 </div>
-                            </div>
+                            )}
                         </div>
 
                         <div className="flex gap-3 justify-end pt-2">

@@ -1,7 +1,8 @@
 
 import React, { useState, useCallback, useMemo } from 'react';
-import { Upload, FileText, CheckCircle, AlertTriangle, Loader2, Calendar, Eye, Download, Check, X, Edit2 } from 'lucide-react';
+import { Upload, FileText, CheckCircle, AlertTriangle, Loader2, Calendar, Eye, Download, Check, X, Edit2, Search, MapPin, Moon, Plane, Film, Table2, List } from 'lucide-react';
 import { Project, PDTAnalysisResult, User, PDTSequence, PDTDay } from '../types';
+import { PDTGridView } from './PDTGridView';
 import { useProject } from '../context/ProjectContext';
 import { useNotification } from '../context/NotificationContext';
 import { useLogistics } from '../context/LogisticsContext';
@@ -45,6 +46,59 @@ export const PDTManager: React.FC = () => {
 
     const [editingDetailsObj, setEditingDetailsObj] = useState<string | null>(null);
     const [detailsForm, setDetailsForm] = useState<Partial<PDTDay>>({});
+
+    // Direct PDT Viewer State
+    const [pdtSearch, setPdtSearch] = useState('');
+    const [pdtViewMode, setPdtViewMode] = useState<'LIST' | 'GRID'>('LIST');
+    const [isGridFullscreen, setIsGridFullscreen] = useState(false);
+    const [pdtFilterType, setPdtFilterType] = useState<'SHOOT' | 'ALL' | 'NIGHT' | 'VFX' | 'TRAVEL'>('SHOOT');
+    const [pdtFilterLocation, setPdtFilterLocation] = useState<string>('ALL');
+    const [showImportZone, setShowImportZone] = useState<boolean>(false);
+
+    const hasActivePdt = Boolean(project.pdtDays && project.pdtDays.length > 0);
+    const activeShootDays = useMemo(
+        () => (project.pdtDays || []).filter(d => d.type === 'SHOOT'),
+        [project.pdtDays]
+    );
+    const activeLocations = useMemo(() => {
+        const set = new Set<string>();
+        (project.pdtDays || []).forEach(d => {
+            if (d.type === 'SHOOT' && d.location) set.add(d.location.trim());
+        });
+        return Array.from(set);
+    }, [project.pdtDays]);
+
+    const filteredActiveDays = useMemo(() => {
+        const days = project.pdtDays || [];
+        const q = pdtSearch.trim().toLowerCase();
+        return days.filter(d => {
+            if (pdtFilterType === 'SHOOT' && d.type !== 'SHOOT') return false;
+            if (pdtFilterType === 'TRAVEL' && d.type !== 'TRAVEL') return false;
+            if (pdtFilterType === 'NIGHT') {
+                const txt = `${d.notes || ''} ${d.set || ''} ${d.linkedLocation || ''}`.toUpperCase();
+                if (!txt.includes('E/N') && !txt.includes('I/N') && !txt.includes('NUIT')) return false;
+            }
+            if (pdtFilterType === 'VFX') {
+                const txt = `${d.notes || ''} ${d.set || ''}`.toUpperCase();
+                if (!txt.includes('VFX') && !txt.includes('FOND VERT')) return false;
+            }
+            if (pdtFilterLocation !== 'ALL' && (d.location || '').trim() !== pdtFilterLocation) return false;
+            if (q) {
+                const hay = [
+                    d.date,
+                    d.location,
+                    d.linkedLocation,
+                    d.set,
+                    ...(d.sequences || []),
+                    ...(d.cast || []),
+                    d.extras,
+                    d.notes
+                ].join(' ').toLowerCase();
+                if (!hay.includes(q)) return false;
+            }
+            return true;
+        });
+    }, [project.pdtDays, pdtSearch, pdtFilterType, pdtFilterLocation]);
 
     // Compute logistics changes preview: one line per sequence (not per item type)
     const logisticsChangesPreview = useMemo(() => {
@@ -274,6 +328,9 @@ export const PDTManager: React.FC = () => {
             if (analysisResult.pdtDays) {
                 updates.pdtDays = analysisResult.pdtDays;
             }
+            if (analysisResult.castMembers && analysisResult.castMembers.length > 0) {
+                updates.castMembers = analysisResult.castMembers;
+            }
 
             // Auto-Sync Logic: Logistics (write to subcollection)
             if (logistics && logistics.length > 0) {
@@ -496,11 +553,14 @@ export const PDTManager: React.FC = () => {
                             dates: shootDays,
                             sequences: matrixData.sequences.length,
                             period: dates.length > 0 ? `${dates[0]} - ${dates[dates.length - 1]}` : "N/A",
-                            text: "Import Matrice Standard",
-                            startDayInfo: "Import Excel Standard",
+                            text: matrixData.format === 'OUTLOOKMOVIE' ? "Import Grille OutlookMovie" : "Import Matrice Standard",
+                            startDayInfo: matrixData.format === 'OUTLOOKMOVIE'
+                                ? `Import Grille OutlookMovie (${shootDays} jours de tournage)`
+                                : "Import Excel Standard",
                             startDayOffset: 0,
                             extractedSequences: matrixData.sequences,
-                            pdtDays: matrixData.days
+                            pdtDays: matrixData.days,
+                            castMembers: matrixData.castMembers
                         };
 
                         setAnalysisResult(result);
@@ -613,16 +673,72 @@ export const PDTManager: React.FC = () => {
     return (
         <div className="p-6 max-w-6xl mx-auto space-y-8">
             <div className="flex flex-col gap-2">
-                <h1 className="text-2xl font-bold text-white flex items-center gap-3">
-                    <Calendar className="w-8 h-8 text-emerald-500" />
-                    Gestion du Plan de Travail
-                </h1>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                    <h1 className="text-2xl font-bold text-white flex items-center gap-3">
+                        <Calendar className="w-8 h-8 text-emerald-500" />
+                        Plan de Travail (PDT)
+                    </h1>
+                    {hasActivePdt && !analysisResult && (
+                        <div className="flex flex-wrap items-center gap-2">
+                            <button
+                                onClick={() => setIsGridFullscreen(true)}
+                                className="flex items-center gap-2 px-3.5 py-1.5 bg-amber-500 hover:bg-amber-400 text-cinema-950 rounded-lg text-sm font-extrabold transition-colors shadow-lg shadow-amber-500/20"
+                                title="Ouvrir la Grille PDT complète en plein écran"
+                            >
+                                <Table2 className="w-4 h-4" />
+                                Ouvrir la Grille PDT
+                            </button>
+                            <div className="flex bg-cinema-900 p-0.5 rounded-lg border border-cinema-700">
+                                <button
+                                    onClick={() => setPdtViewMode('LIST')}
+                                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-bold transition-colors ${pdtViewMode === 'LIST' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                                >
+                                    <List className="w-3.5 h-3.5" />
+                                    Liste
+                                </button>
+                                <button
+                                    onClick={() => setPdtViewMode('GRID')}
+                                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-bold transition-colors ${pdtViewMode === 'GRID' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'}`}
+                                >
+                                    <Table2 className="w-3.5 h-3.5" />
+                                    Grille
+                                </button>
+                            </div>
+                            <button
+                                onClick={handleLoadCurrentPDT}
+                                className="flex items-center gap-2 px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-sm font-bold transition-colors shadow-lg shadow-blue-500/20"
+                                title="Modifier le PDT actuel sans tout réimporter"
+                            >
+                                <Edit2 className="w-4 h-4" />
+                                Éditer PDT
+                            </button>
+                            <button
+                                onClick={() => setShowImportZone(v => !v)}
+                                className="flex items-center gap-2 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-sm font-bold transition-colors"
+                            >
+                                <Upload className="w-4 h-4" />
+                                {showImportZone ? 'Masquer Import' : 'Mettre à jour (Excel / PDF)'}
+                            </button>
+                            {project.pdtUrl && (
+                                <button
+                                    onClick={() => window.open(project.pdtUrl, '_blank')}
+                                    className="flex items-center gap-2 px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-white rounded-lg text-sm font-medium transition-colors"
+                                >
+                                    <Eye className="w-4 h-4" />
+                                    PDF original
+                                </button>
+                            )}
+                        </div>
+                    )}
+                </div>
                 <p className="text-slate-400">
-                    Importez votre Plan de Travail (PDF ou Excel) pour générer automatiquement la logistique et pré-remplir les feuilles de service.
+                    {hasActivePdt
+                        ? `${project.pdtName || 'Plan de Travail actif'} — ${activeShootDays.length} jours de tournage · ${(project.pdtSequences || []).length} séquences · ${(project.castMembers || []).length} rôles`
+                        : 'Importez votre Plan de Travail (PDF ou Excel) pour générer automatiquement la logistique et pré-remplir les feuilles de service.'}
                 </p>
 
-                {/* EXISTING PDT DISPLAY */}
-                {project.pdtUrl && (
+                {/* EXISTING PDT FILE BANNER (only if pdtUrl exists without pdtDays) */}
+                {project.pdtUrl && !hasActivePdt && (
                     <div className="bg-slate-800 rounded-lg p-4 border border-slate-700 flex items-center justify-between animate-in fade-in slide-in-from-top-2">
                         <div className="flex items-center gap-3 overflow-hidden">
                             <div className="w-10 h-10 bg-red-500/10 rounded-lg flex items-center justify-center border border-red-500/20 flex-shrink-0">
@@ -637,14 +753,6 @@ export const PDTManager: React.FC = () => {
                         </div>
                         <div className="flex items-center gap-2">
                             <button
-                                onClick={handleLoadCurrentPDT}
-                                className="flex items-center gap-2 px-3 py-1.5 bg-blue-500 hover:bg-blue-400 text-white rounded-lg text-sm font-bold transition-colors shadow-lg shadow-blue-500/20"
-                                title="Modifier le PDT actuel sans tout réimporter"
-                            >
-                                <Edit2 className="w-4 h-4" />
-                                <span className="hidden sm:inline">Éditer PDT</span>
-                            </button>
-                            <button
                                 onClick={() => window.open(project.pdtUrl, '_blank')}
                                 className="flex items-center gap-2 px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-white rounded-lg text-sm font-medium transition-colors"
                             >
@@ -656,9 +764,11 @@ export const PDTManager: React.FC = () => {
                 )}
             </div>
 
-            {/* Template Download Button - Only show if no file is selected */}
+            {/* Template Download Button & Upload Area - shown by default when no PDT exists, or toggled via button */}
+            {(!hasActivePdt || showImportZone) && !analysisResult && (
+                <>
             {!file && (
-                <div className="flex justify-center gap-4">
+                <div className="flex flex-wrap justify-center gap-4">
                     <button
                         onClick={() => handleDownloadTemplate(false)}
                         className="flex items-center gap-2 px-4 py-2 bg-emerald-900/30 hover:bg-emerald-900/50 text-emerald-400 border border-emerald-500/30 rounded-lg text-sm font-bold transition-all shadow-lg shadow-emerald-900/20"
@@ -677,8 +787,7 @@ export const PDTManager: React.FC = () => {
                 </div>
             )}
 
-            {/* Upload Area - Hide if analysis result is present to focus on validation */}
-            {!analysisResult && (
+            {/* Upload Area */}
                 <div
                     onDragOver={onDragOver}
                     onDragLeave={onDragLeave}
@@ -702,11 +811,12 @@ export const PDTManager: React.FC = () => {
                             <div className="w-16 h-16 bg-slate-800 rounded-full flex items-center justify-center mb-2">
                                 <Upload className="w-8 h-8 text-slate-400" />
                             </div>
-                            <h3 className="text-xl font-medium text-white">2. Glissez-déposez le fichier rempli ici</h3>
-                            <p className="text-slate-500">ou cliquez pour parcourir vos fichiers (PDF ou Excel Standard)</p>
-                            <div className="mt-4 flex gap-2">
-                                <span className="px-3 py-1 bg-red-500/20 text-red-400 rounded-full text-xs font-mono font-bold">PDF (IA)</span>
+                            <h3 className="text-xl font-medium text-white">2. Glissez-déposez le fichier PDT ici</h3>
+                            <p className="text-slate-500">Grille Excel OutlookMovie, Matrice Excel Per-Set ou PDF</p>
+                            <div className="mt-4 flex flex-wrap justify-center gap-2">
+                                <span className="px-3 py-1 bg-emerald-500/20 text-emerald-300 rounded-full text-xs font-mono font-bold">Grille OutlookMovie (.xlsx)</span>
                                 <span className="px-3 py-1 bg-green-500/20 text-green-400 rounded-full text-xs font-mono font-bold">Matrice Excel</span>
+                                <span className="px-3 py-1 bg-red-500/20 text-red-400 rounded-full text-xs font-mono font-bold">PDF (IA)</span>
                             </div>
                         </label>
                     ) : (
@@ -744,6 +854,193 @@ export const PDTManager: React.FC = () => {
                             </div>
                         </div>
                     )}
+                </div>
+                </>
+            )}
+
+            {/* FULLSCREEN GRILLE PDT MODAL */}
+            {hasActivePdt && isGridFullscreen && (
+                <PDTGridView
+                    projectName={project.name || 'Projet'}
+                    pdtName={project.pdtName}
+                    pdtDays={project.pdtDays || []}
+                    pdtSequences={project.pdtSequences || []}
+                    castMembers={project.castMembers || []}
+                    isFullscreen={true}
+                    onCloseFullscreen={() => setIsGridFullscreen(false)}
+                />
+            )}
+
+            {/* DIRECT INTERACTIVE PDT CONSULTATION VIEW */}
+            {hasActivePdt && !analysisResult && pdtViewMode === 'GRID' && !isGridFullscreen && (
+                <PDTGridView
+                    projectName={project.name || 'Projet'}
+                    pdtName={project.pdtName}
+                    pdtDays={project.pdtDays || []}
+                    pdtSequences={project.pdtSequences || []}
+                    castMembers={project.castMembers || []}
+                    isFullscreen={false}
+                    onToggleFullscreen={() => setIsGridFullscreen(true)}
+                />
+            )}
+
+            {hasActivePdt && !analysisResult && pdtViewMode === 'LIST' && (
+                <div className="space-y-4">
+                    {/* Search & Filter Toolbar */}
+                    <div className="bg-cinema-800 border border-cinema-700 rounded-xl p-4 flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between">
+                        <div className="relative flex-1">
+                            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                            <input
+                                type="text"
+                                value={pdtSearch}
+                                onChange={(e) => setPdtSearch(e.target.value)}
+                                placeholder="Rechercher un décor, lieu, séquence, comédien, SFX, VFX..."
+                                className="w-full bg-cinema-900 border border-cinema-700 rounded-lg pl-9 pr-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+                            />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                            {([
+                                { id: 'SHOOT', label: `Tournage (${activeShootDays.length})` },
+                                { id: 'NIGHT', label: 'Nuits' },
+                                { id: 'VFX', label: 'VFX / Fond vert' },
+                                { id: 'TRAVEL', label: 'Voyages' },
+                                { id: 'ALL', label: `Tout (${(project.pdtDays || []).length})` }
+                            ] as const).map(f => (
+                                <button
+                                    key={f.id}
+                                    onClick={() => setPdtFilterType(f.id)}
+                                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${pdtFilterType === f.id ? 'bg-emerald-600 text-white' : 'bg-cinema-900 text-slate-300 hover:bg-cinema-700 border border-cinema-700'}`}
+                                >
+                                    {f.label}
+                                </button>
+                            ))}
+                            <select
+                                value={pdtFilterLocation}
+                                onChange={(e) => setPdtFilterLocation(e.target.value)}
+                                className="bg-cinema-900 border border-cinema-700 rounded-lg px-3 py-1.5 text-xs font-semibold text-white focus:outline-none focus:border-emerald-500"
+                            >
+                                <option value="ALL">Tous les lieux</option>
+                                {activeLocations.map(loc => (
+                                    <option key={loc} value={loc}>{loc}</option>
+                                ))}
+                            </select>
+                        </div>
+                    </div>
+
+                    {/* Day List */}
+                    <div className="space-y-2">
+                        {filteredActiveDays.length === 0 ? (
+                            <div className="text-center py-10 text-slate-400 bg-cinema-800/50 rounded-xl border border-cinema-700">
+                                Aucun jour ne correspond à ce filtre.
+                            </div>
+                        ) : (
+                            filteredActiveDays.map((day, idx) => {
+                                const isNight = /E\/N|I\/N|NUIT/i.test(`${day.notes || ''} ${day.linkedLocation || ''}`);
+                                const isVfx = /VFX|FOND VERT/i.test(`${day.notes || ''} ${day.set || ''}`);
+                                const formattedDate = (() => {
+                                    try {
+                                        const [y, m, dd] = day.date.split('-').map(Number);
+                                        return new Date(y, m - 1, dd).toLocaleDateString('fr-FR', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
+                                    } catch {
+                                        return day.date;
+                                    }
+                                })();
+                                return (
+                                    <div
+                                        key={`${day.date}_${idx}`}
+                                        className={`rounded-xl border p-4 transition-colors ${
+                                            day.type === 'TRAVEL'
+                                                ? 'bg-amber-950/20 border-amber-500/30'
+                                                : day.type === 'OFF' || day.type === 'WRAP'
+                                                    ? 'bg-slate-900/40 border-slate-800 opacity-75'
+                                                    : isNight
+                                                        ? 'bg-indigo-950/30 border-indigo-500/30'
+                                                        : 'bg-cinema-800/80 border-cinema-700 hover:border-slate-600'
+                                        }`}
+                                    >
+                                        <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
+                                            <div className="space-y-1.5 flex-1 min-w-0">
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <span className="font-mono text-xs font-bold text-white bg-slate-900 px-2.5 py-1 rounded border border-slate-700 capitalize">
+                                                        {formattedDate}
+                                                    </span>
+                                                    {day.type === 'TRAVEL' && (
+                                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                                                            <Plane className="w-3 h-3" /> VOYAGE
+                                                        </span>
+                                                    )}
+                                                    {day.type === 'OFF' && (
+                                                        <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-700 text-slate-300">REPOS / FÉRIÉ</span>
+                                                    )}
+                                                    {day.type === 'WRAP' && (
+                                                        <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-500/20 text-emerald-300">FIN DE TOURNAGE</span>
+                                                    )}
+                                                    {isNight && day.type === 'SHOOT' && (
+                                                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                                                            <Moon className="w-3 h-3" /> NUIT
+                                                        </span>
+                                                    )}
+                                                    {isVfx && day.type === 'SHOOT' && (
+                                                        <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-sky-500/20 text-sky-300 border border-sky-500/30">
+                                                            VFX / FOND VERT
+                                                        </span>
+                                                    )}
+                                                    {day.location && (
+                                                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-400">
+                                                            <MapPin className="w-3.5 h-3.5" />
+                                                            {day.location}{day.linkedLocation && day.linkedLocation !== day.location ? ` · ${day.linkedLocation}` : ''}
+                                                        </span>
+                                                    )}
+                                                </div>
+
+                                                {day.set && (
+                                                    <div className="text-sm font-bold text-white whitespace-pre-line">
+                                                        {day.set}
+                                                    </div>
+                                                )}
+
+                                                {day.notes && (
+                                                    <div className="text-xs text-slate-300">
+                                                        {day.notes}
+                                                    </div>
+                                                )}
+
+                                                {day.cast && day.cast.length > 0 && (
+                                                    <div className="text-xs text-slate-400 pt-0.5">
+                                                        <span className="text-slate-500 font-semibold">Rôles :</span> {day.cast.slice(0, 8).join(', ')}{day.cast.length > 8 ? ` (+${day.cast.length - 8})` : ''}
+                                                    </div>
+                                                )}
+                                            </div>
+
+                                            {/* Right side: Sequences + Extras */}
+                                            <div className="flex flex-col items-start md:items-end gap-1.5 md:max-w-xs">
+                                                {day.sequences && day.sequences.length > 0 && (
+                                                    <div className="flex flex-wrap md:justify-end gap-1">
+                                                        {day.sequences.slice(0, 10).map((seq, sIdx) => (
+                                                            <span key={`${seq}_${sIdx}`} className="inline-flex items-center gap-1 px-2 py-0.5 bg-slate-900 border border-slate-700 rounded text-[11px] font-mono text-slate-200">
+                                                                <Film className="w-2.5 h-2.5 text-emerald-400" />
+                                                                {seq}
+                                                            </span>
+                                                        ))}
+                                                        {day.sequences.length > 10 && (
+                                                            <span className="px-2 py-0.5 bg-slate-800 rounded text-[11px] text-slate-400">
+                                                                +{day.sequences.length - 10} séq.
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                )}
+                                                {day.extras && (
+                                                    <span className="text-[11px] font-semibold text-amber-300 bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 rounded">
+                                                        {day.extras}
+                                                    </span>
+                                                )}
+                                            </div>
+                                        </div>
+                                    </div>
+                                );
+                            })
+                        )}
+                    </div>
                 </div>
             )}
 

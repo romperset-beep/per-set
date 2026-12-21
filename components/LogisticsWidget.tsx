@@ -4,8 +4,9 @@ import { useProject } from '../context/ProjectContext';
 import { useNotification } from '../context/NotificationContext';
 import { useLogistics } from '../context/LogisticsContext'; // Added
 import { Department, LogisticsRequest, LogisticsType } from '../types';
-import { Truck, ChevronLeft, ChevronRight, Plus, X, Calendar, CalendarPlus, MapPin, Clock, FileText, User, ChevronDown, ChevronRight as ChevronRightIcon, Package, AlertTriangle, Check, Download, ExternalLink, Share2, RefreshCw, CheckCircle2, Unlink, KeyRound } from 'lucide-react';
+import { Truck, ChevronLeft, ChevronRight, Plus, X, Calendar, CalendarPlus, MapPin, Clock, FileText, User, ChevronDown, ChevronRight as ChevronRightIcon, Package, AlertTriangle, Check, Download, Upload, ExternalLink, Share2, RefreshCw, CheckCircle2, Unlink, KeyRound, LayoutGrid, List } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { LogisticsMonthCalendar } from './LogisticsMonthCalendar';
 import {
     GOOGLE_CALENDAR_IMPORT_URL,
     buildGoogleCalendarUrl,
@@ -50,11 +51,96 @@ export const LogisticsWidget: React.FC = () => {
         }
     }, [user, notifications, markAsRead]);
 
+    // Helper: compute every usage date strictly between pickupDate and dropoffDate (skipping Sundays)
+    const getIntermediateUsageDates = (pickupStr: string, dropoffStr: string, fallbackUsageStr: string): string[] => {
+        const dates: string[] = [];
+        const p = new Date(`${pickupStr}T12:00:00Z`);
+        const d = new Date(`${dropoffStr}T12:00:00Z`);
+        if (!isNaN(p.getTime()) && !isNaN(d.getTime()) && d > p) {
+            const cursor = new Date(p);
+            cursor.setUTCDate(cursor.getUTCDate() + 1);
+            let guard = 0;
+            while (cursor < d && guard < 60) {
+                const iso = cursor.toISOString().split('T')[0];
+                if (cursor.getUTCDay() !== 0 || iso === fallbackUsageStr) {
+                    dates.push(iso);
+                }
+                cursor.setUTCDate(cursor.getUTCDate() + 1);
+                guard += 1;
+            }
+        }
+        if (dates.length === 0 && fallbackUsageStr) {
+            dates.push(fallbackUsageStr);
+        }
+        return dates;
+    };
+
+    // One-time backfill for existing multi-day pickup -> dropoff pairs missing intermediate Utilisation days (e.g. 18/02/2027)
+    const backfilledUsageRef = React.useRef<string | null>(null);
+    React.useEffect(() => {
+        const projectId = project?.id;
+        if (!projectId || projectId === 'default-project') return;
+        if (!logistics || logistics.length === 0) return;
+        if (backfilledUsageRef.current === projectId) return;
+
+        const storageKey = `perset_backfill_usage_v1_${projectId}`;
+        if (localStorage.getItem(storageKey) === 'done') {
+            backfilledUsageRef.current = projectId;
+            return;
+        }
+
+        const pickups = logistics.filter(r => r.id.endsWith('_pickup') && r.type === 'pickup');
+        const toCreate: LogisticsRequest[] = [];
+
+        pickups.forEach(pickup => {
+            const baseId = pickup.id.replace(/_pickup$/, '');
+            const dropoff = logistics.find(r => r.id === `${baseId}_dropoff` && r.type === 'dropoff');
+            if (!dropoff) return;
+
+            const existingUsage = logistics.find(r => r.id === baseId && r.type === 'usage')
+                || logistics.find(r => r.id === `${baseId}_usage` && r.type === 'usage');
+            const usageDates = getIntermediateUsageDates(pickup.date, dropoff.date, existingUsage?.date || '');
+
+            usageDates.forEach(dateStr => {
+                const alreadyExists = logistics.some(r =>
+                    r.date === dateStr &&
+                    r.type === 'usage' &&
+                    (r.id === baseId || r.id.startsWith(`${baseId}_usage`) || r.location === pickup.location)
+                );
+                if (!alreadyExists) {
+                    const cleanDesc = (existingUsage?.description || pickup.description || '')
+                        .replace(/ \((ALLER|RETOUR|UTILISATION|ENLÈVEMENT|RESTITUTION|Tournage)\)/i, '')
+                        .trim();
+                    toCreate.push({
+                        ...(existingUsage || pickup),
+                        id: `${baseId}_usage_${dateStr}`,
+                        date: dateStr,
+                        type: 'usage',
+                        time: existingUsage?.time || pickup.time || '08:00',
+                        location: existingUsage?.location || pickup.location,
+                        description: cleanDesc ? `${cleanDesc} (UTILISATION)` : 'UTILISATION',
+                    });
+                }
+            });
+        });
+
+        backfilledUsageRef.current = projectId;
+        localStorage.setItem(storageKey, 'done');
+
+        if (toCreate.length > 0) {
+            Promise.all(toCreate.map(r => addLogisticsRequest(r)))
+                .then(() => {
+                    toast.success(`${toCreate.length} jour(s) d'utilisation complété(s) sur le calendrier !`);
+                })
+                .catch(err => console.error('[LogisticsBackfill] Error:', err));
+        }
+    }, [project?.id, logistics, addLogisticsRequest]);
+
     // --- Production View State ---
     const [prodSelectedWeek, setProdSelectedWeek] = useState<string | null>(null);
     const [prodExpandedDays, setProdExpandedDays] = useState<string[]>([]);
     // If Production wants to manage their own requests, they also need viewMode
-    const [viewMode, setViewMode] = useState<'OVERVIEW' | 'MY_REQUESTS'>('OVERVIEW');
+    const [viewMode, setViewMode] = useState<'OVERVIEW' | 'MY_REQUESTS'>('MY_REQUESTS');
     const [collapsedWeeks, setCollapsedWeeks] = useState<string[]>([]);
     const [isModalOpen, setIsModalOpen] = useState(false); // New explicit visibility state
     const [isShareModalOpen, setIsShareModalOpen] = useState(false);
@@ -65,8 +151,9 @@ export const LogisticsWidget: React.FC = () => {
 
     const isProdOrRegie = user?.department === 'PRODUCTION' || user?.department === Department.REGIE;
     const activeCalendarDept = isProdOrRegie ? currentDept : (user?.department || '');
-    const includeDepartmentInExport = viewMode === 'OVERVIEW' && isProdOrRegie;
-    const activeScopeLabel = viewMode === 'OVERVIEW'
+    const showAllDeptsInCalendar = isProdOrRegie && (currentDept === 'PRODUCTION' || currentDept === Department.REGIE);
+    const includeDepartmentInExport = (viewMode === 'OVERVIEW' || showAllDeptsInCalendar) && isProdOrRegie;
+    const activeScopeLabel = (viewMode === 'OVERVIEW' || showAllDeptsInCalendar)
         ? (isProdOrRegie ? "Toute l'équipe" : (user?.department || 'Mon département'))
         : activeCalendarDept;
 
@@ -75,13 +162,66 @@ export const LogisticsWidget: React.FC = () => {
             if (viewMode === 'OVERVIEW') {
                 return isProdOrRegie ? true : r.department === user?.department;
             }
+            if (showAllDeptsInCalendar) return true;
             return r.department === activeCalendarDept;
         });
 
         return list.slice().sort((a, b) =>
             `${a.date}T${a.time || '09:00'}`.localeCompare(`${b.date}T${b.time || '09:00'}`)
         );
-    }, [logistics, viewMode, isProdOrRegie, activeCalendarDept, user?.department]);
+    }, [logistics, viewMode, isProdOrRegie, showAllDeptsInCalendar, activeCalendarDept, user?.department]);
+
+    const handleImportLogisticsJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+            const text = await file.text();
+            const parsed = JSON.parse(text);
+            const items: any[] = Array.isArray(parsed) ? parsed : (parsed.logistics || []);
+            if (!Array.isArray(items) || items.length === 0) {
+                toast.error('Aucun mouvement logistique trouvé dans le JSON.');
+                return;
+            }
+            const existingKeys = new Set(
+                (logistics || []).map(r => `${r.date}|${r.type}|${(r.description || '').toLowerCase()}`)
+            );
+            let added = 0;
+            for (const item of items) {
+                if (!item.date || !item.description) continue;
+                const type: LogisticsType = item.type || 'pickup';
+                const key = `${item.date}|${type}|${String(item.description).toLowerCase()}`;
+                if (existingKeys.has(key)) continue;
+                const req: LogisticsRequest = {
+                    id: item.id || `log_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+                    date: item.date,
+                    returnDate: item.returnDate,
+                    time: item.time || '09:00',
+                    returnTime: item.returnTime,
+                    department: item.department || currentDept || Department.CAMERA,
+                    type,
+                    location: item.location || '',
+                    description: item.description,
+                    contact: item.contact || '',
+                    status: item.status || 'PENDING',
+                    vehicleType: item.vehicleType,
+                    linkedSequenceId: item.linkedSequenceId ?? null,
+                    linkedLocation: item.linkedLocation ?? null,
+                    linkType: item.linkType ?? null,
+                    autoUpdateDates: item.autoUpdateDates ?? Boolean(item.linkedSequenceId || item.linkedLocation),
+                    dayOffset: item.dayOffset ?? 0
+                };
+                await addLogisticsRequest(req);
+                existingKeys.add(key);
+                added++;
+            }
+            toast.success(`${added} mouvement(s) logistique(s) importé(s) !`);
+        } catch (err: any) {
+            console.error('Logistics JSON import error:', err);
+            toast.error(`Erreur import JSON : ${err.message || 'format invalide'}`);
+        } finally {
+            e.target.value = '';
+        }
+    };
 
     const handleDownloadIcs = () => {
         const safeProject = (project.name || 'Per-Set').replace(/[^a-zA-Z0-9_-]+/g, '_');
@@ -337,7 +477,8 @@ export const LogisticsWidget: React.FC = () => {
     const [linkedLocation, setLinkedLocation] = useState(''); // Added
     const [linkType, setLinkType] = useState<'PRELIGHT' | 'DEMONTAGE' | 'SHOOTING'>('SHOOTING'); // Added
     const [duration, setDuration] = useState(1); // Added
-    const [modalStep, setModalStep] = useState<'SELECTION' | 'FORM'>('SELECTION'); // Wizard Step
+    const [modalStep, setModalStep] = useState<'SELECTION' | 'FORM'>('FORM'); // Direct 1-step form by default
+    const [showAdvancedLogistics, setShowAdvancedLogistics] = useState(false);
     const [targetDate, setTargetDate] = useState<string>(''); // Utilization/Reference Date
     const [returnDate, setReturnDate] = useState<string>(''); // Explicit Return Date
     const [editingRequestId, setEditingRequestId] = useState<string | null>(null);
@@ -469,14 +610,14 @@ export const LogisticsWidget: React.FC = () => {
         setLinkType('SHOOTING');
         setDuration(1);
         setEditingRequestId(null);
-        setModalStep('SELECTION');
+        setModalStep('FORM');
+        setCreationMode('DATE');
+        setShowAdvancedLogistics(false);
         setTargetDate('');
     };
 
     const openEditModal = (req: LogisticsRequest) => {
-        if (req.type === 'usage') return; // Prevent editing usage requests
         setEditingRequestId(req.id);
-        setAddingToDate(req.date);
         setNewType(req.type);
         setNewTime(req.time);
         setNewLocation(req.location);
@@ -488,14 +629,42 @@ export const LogisticsWidget: React.FC = () => {
         setDuration(req.duration || 1);
         // Distance removed
 
+        if (req.type === 'roundtrip') {
+            const ref = new Date(req.date);
+            if (!isNaN(ref.getTime())) {
+                const defaultPickup = new Date(ref);
+                defaultPickup.setDate(ref.getDate() - 1);
+                if (defaultPickup.getDay() === 0) defaultPickup.setDate(defaultPickup.getDate() - 1);
+
+                const defaultReturn = new Date(ref);
+                defaultReturn.setDate(ref.getDate() + 1);
+                if (defaultReturn.getDay() === 0) defaultReturn.setDate(defaultReturn.getDate() + 1);
+
+                setAddingToDate(defaultPickup.toISOString().split('T')[0]);
+                setReturnDate(defaultReturn.toISOString().split('T')[0]);
+            } else {
+                setAddingToDate(req.date);
+                setReturnDate('');
+            }
+        } else {
+            setAddingToDate(req.date);
+            setReturnDate('');
+        }
+
         if (req.linkedSequenceId) {
             setLinkedSequenceId(req.linkedSequenceId);
             setCreationMode('SEQUENCE');
-            // Target Date will auto-set via effect
+            setTargetDate(req.date);
+            setShowAdvancedLogistics(true);
+        } else if (req.linkedLocation) {
+            setCreationMode('DATE');
+            setTargetDate(req.date);
+            setShowAdvancedLogistics(true);
         } else {
             setCreationMode('DATE');
             // Edit atomic request
             setTargetDate(req.date);
+            setShowAdvancedLogistics(false);
         }
 
 
@@ -515,29 +684,103 @@ export const LogisticsWidget: React.FC = () => {
         if (editingRequestId) {
             const existingReq = (logistics || []).find(r => r.id === editingRequestId);
             if (existingReq) {
-                const updatedDate = creationMode === 'DATE'
-                    ? (targetDate || addingToDate || existingReq.date)
-                    : (addingToDate || existingReq.date);
+                try {
+                    const usageDateStr = targetDate || existingReq.date;
+                    const baseDesc = (newDescription || '').replace(/ \((ALLER|RETOUR|UTILISATION|ENLÈVEMENT|RESTITUTION|Tournage)\)/i, '').trim();
 
-                const requestToUpdate: LogisticsRequest = {
-                    ...existingReq,
-                    linkedLocation: linkedLocation || existingReq.linkedLocation || undefined,
-                    linkType: linkedLocation ? linkType : (existingReq.linkType ?? undefined),
-                    dayOffset: existingReq.dayOffset ?? 0,
-                    duration: duration || existingReq.duration || 1,
-                    date: updatedDate,
-                    type: newType,
-                    time: newTime || '09:00',
-                    location: newLocation,
-                    description: newDescription,
-                    vehicleType: newVehicle,
-                    distanceKm: existingReq.distanceKm ?? 0,
-                    linkedSequenceId: linkedSequenceId || null,
-                    autoUpdateDates: !!linkedSequenceId
-                };
+                    if (newType === 'roundtrip') {
+                        const refDate = new Date(usageDateStr);
+                        const pickupDateStr = addingToDate || (() => {
+                            const d = new Date(refDate);
+                            d.setDate(d.getDate() - 1);
+                            if (d.getDay() === 0) d.setDate(d.getDate() - 1);
+                            return d.toISOString().split('T')[0];
+                        })();
+                        const dropoffDateStr = returnDate || (() => {
+                            const d = new Date(refDate);
+                            d.setDate(d.getDate() + 1);
+                            if (d.getDay() === 0) d.setDate(d.getDate() + 1);
+                            return d.toISOString().split('T')[0];
+                        })();
 
-                await addLogisticsRequest(requestToUpdate);
-                toast.success('Transport mis à jour !');
+                        const commonFields = {
+                            department: existingReq.department,
+                            location: newLocation,
+                            vehicleType: newVehicle,
+                            distanceKm: existingReq.distanceKm ?? 0,
+                            linkedSequenceId: linkedSequenceId || null,
+                            autoUpdateDates: !!linkedSequenceId,
+                            linkedLocation: linkedLocation || existingReq.linkedLocation || undefined,
+                            linkType: linkedLocation ? linkType : (existingReq.linkType ?? undefined),
+                            dayOffset: existingReq.dayOffset ?? 0,
+                            duration: duration || existingReq.duration || 1,
+                            status: existingReq.status || 'PENDING' as const,
+                        };
+
+                        const pickupReq: LogisticsRequest = {
+                            ...commonFields,
+                            id: `${existingReq.id}_pickup`,
+                            date: pickupDateStr,
+                            type: 'pickup',
+                            time: newTime || '09:00',
+                            description: baseDesc ? `${baseDesc} (ENLÈVEMENT)` : 'ENLÈVEMENT',
+                        };
+
+                        const usageDates = getIntermediateUsageDates(pickupDateStr, dropoffDateStr, usageDateStr);
+                        const usageRequests: LogisticsRequest[] = usageDates.map((dStr, idx) => ({
+                            ...existingReq,
+                            ...commonFields,
+                            id: idx === 0 ? existingReq.id : `${existingReq.id}_usage_${dStr}`,
+                            date: dStr,
+                            type: 'usage',
+                            time: newTime || existingReq.time || '08:00',
+                            description: baseDesc ? `${baseDesc} (UTILISATION)` : 'UTILISATION',
+                        }));
+
+                        const dropoffReq: LogisticsRequest = {
+                            ...commonFields,
+                            id: `${existingReq.id}_dropoff`,
+                            date: dropoffDateStr,
+                            type: 'dropoff',
+                            time: '18:00',
+                            description: baseDesc ? `${baseDesc} (RETOUR)` : 'RETOUR',
+                            linkType: linkedLocation ? 'DEMONTAGE' : commonFields.linkType,
+                        };
+
+                        await Promise.all([
+                            addLogisticsRequest(pickupReq),
+                            ...usageRequests.map(u => addLogisticsRequest(u)),
+                            addLogisticsRequest(dropoffReq),
+                        ]);
+                        toast.success(`Aller-Retour enregistré (Enlèvement, ${usageRequests.length} j. Utilisation et Retour) !`);
+                    } else {
+                        const updatedDate = targetDate || addingToDate || existingReq.date;
+
+                        const requestToUpdate: LogisticsRequest = {
+                            ...existingReq,
+                            linkedLocation: linkedLocation || existingReq.linkedLocation || undefined,
+                            linkType: linkedLocation ? linkType : (existingReq.linkType ?? undefined),
+                            dayOffset: existingReq.dayOffset ?? 0,
+                            duration: duration || existingReq.duration || 1,
+                            date: updatedDate,
+                            type: newType,
+                            time: newTime || '09:00',
+                            location: newLocation,
+                            description: newDescription,
+                            vehicleType: newVehicle,
+                            distanceKm: existingReq.distanceKm ?? 0,
+                            linkedSequenceId: linkedSequenceId || null,
+                            autoUpdateDates: !!linkedSequenceId
+                        };
+
+                        await addLogisticsRequest(requestToUpdate);
+                        toast.success('Transport mis à jour !');
+                    }
+                } catch (error) {
+                    console.error('Error updating logistics request', error);
+                    toast.error('Erreur lors de la mise à jour du transport.');
+                    return;
+                }
             }
 
             resetForm();
@@ -583,14 +826,17 @@ export const LogisticsWidget: React.FC = () => {
         const baseId = Date.now();
 
         if (newType === 'roundtrip') {
-            // 1. PICKUP (J-1) - Amber
-            const pickupDate = new Date(refDate);
-            pickupDate.setDate(refDate.getDate() - 1);
-            if (pickupDate.getDay() === 0) pickupDate.setDate(pickupDate.getDate() - 1); // Sunday -> Saturday
+            // 1. PICKUP (Date Aller choisie ou J-1 par défaut) - Amber
+            const pickupDateStr = addingToDate || (() => {
+                const d = new Date(refDate);
+                d.setDate(d.getDate() - 1);
+                if (d.getDay() === 0) d.setDate(d.getDate() - 1); // Sunday -> Saturday
+                return d.toISOString().split('T')[0];
+            })();
 
             const pickupReq: LogisticsRequest = {
                 id: `log_${baseId}_pickup`,
-                date: pickupDate.toISOString().split('T')[0],
+                date: pickupDateStr,
                 department: targetDept as any,
                 type: 'pickup',
                 time: newTime || '09:00',
@@ -609,39 +855,43 @@ export const LogisticsWidget: React.FC = () => {
             };
             newRequests.push(pickupReq);
 
-            // 2. USAGE (J) - Emerald/Green
-            const usageReq: LogisticsRequest = {
-                id: `log_${baseId}_usage`,
-                date: refDateStr, // The actual Usage/Shoot Date
-                department: targetDept as any,
-                type: 'usage',
-                time: '08:00', // Default start of day
-                location: 'SUR PLATEAU', // Usage is on set
-                description: `${newDescription} (UTILISATION)`,
-                // Contact removed
-                vehicleType: newVehicle,
-                distanceKm: 0,
-                linkedSequenceId: linkedSequenceId || null,
-                autoUpdateDates: !!linkedSequenceId,
-                linkedLocation: linkedLocation || undefined,
-                linkType: linkedLocation ? linkType : undefined,
-                dayOffset: dayOffset,
-                duration: duration,
-                status: 'PENDING'
-            };
-            newRequests.push(usageReq);
-
-            // 3. RETURN (Date de fin / Dropoff) - Red
+            // 2. RETURN DATE (Date de fin / Dropoff) - computed first so we can fill ALL intermediate Usage days
             const dropoffDate = returnDate ? new Date(returnDate) : (() => {
                 const d2 = new Date(refDate);
                 d2.setDate(d2.getDate() + 1);
                 if (d2.getDay() === 0) d2.setDate(d2.getDate() + 1); // Sunday -> Monday
                 return d2;
             })();
+            const dropoffDateStr = dropoffDate.toISOString().split('T')[0];
 
+            // 3. USAGE (Tous les jours entre Enlèvement et Retour) - Emerald/Green
+            const usageDates = getIntermediateUsageDates(pickupDateStr, dropoffDateStr, refDateStr);
+            usageDates.forEach((dStr, idx) => {
+                const usageReq: LogisticsRequest = {
+                    id: idx === 0 ? `log_${baseId}_usage` : `log_${baseId}_usage_${dStr}`,
+                    date: dStr,
+                    department: targetDept as any,
+                    type: 'usage',
+                    time: '08:00',
+                    location: newLocation || 'SUR PLATEAU',
+                    description: `${newDescription} (UTILISATION)`,
+                    vehicleType: newVehicle,
+                    distanceKm: 0,
+                    linkedSequenceId: linkedSequenceId || null,
+                    autoUpdateDates: !!linkedSequenceId,
+                    linkedLocation: linkedLocation || undefined,
+                    linkType: linkedLocation ? linkType : undefined,
+                    dayOffset: dayOffset,
+                    duration: duration,
+                    status: 'PENDING'
+                };
+                newRequests.push(usageReq);
+            });
+
+            // 4. RETURN (Dropoff) - Blue
             const returnReq: LogisticsRequest = {
                 id: `log_${baseId}_dropoff`,
-                date: dropoffDate.toISOString().split('T')[0],
+                date: dropoffDateStr,
                 department: targetDept as any,
                 type: 'dropoff',
                 time: '18:00',
@@ -932,274 +1182,20 @@ export const LogisticsWidget: React.FC = () => {
                         </button>
                     </div>
                 )}
-                {/* STEP 2: FORM */}
+                {/* STEP 2: DIRECT 3-FIELD FORM + COLLAPSIBLE ADVANCED OPTIONS */}
                 {modalStep === 'FORM' && (
-                    <div className="animate-in slide-in-from-right-4 fade-in duration-200">
-                        {/* Back Button */}
-                        <button
-                            onClick={() => setModalStep('SELECTION')}
-                            className="flex items-center gap-1 text-xs text-slate-500 hover:text-white mb-4 -mt-2"
-                        >
-                            <ChevronLeft className="h-3 w-3" />
-                            Retour au choix
-                        </button>
-
-                        {/* MODE DATE HEADER: Controls TargetDate now */}
-                        {creationMode === 'DATE' && (
-                            <div className="bg-amber-500/10 border border-amber-500/20 rounded-lg p-3 text-amber-300 text-sm font-medium flex items-center gap-2 mb-4">
-                                <Calendar className="h-4 w-4" />
-                                <span className="text-amber-200 mr-2">
-                                    {newType === 'pickup' ? "Date d'Enlèvement :" :
-                                        newType === 'dropoff' ? "Date de Retour :" :
-                                            newType === 'pickup_set' ? "Date d'Enlèvement :" :
-                                                newType === 'dropoff_set' ? "Date de Retour :" :
-                                                    "Date d'Utilisation :"}
-                                </span>
-                                <input
-                                    type="date"
-                                    value={targetDate}
-                                    onChange={(e) => setTargetDate(e.target.value)}
-                                    className="bg-transparent border-none text-amber-300 focus:ring-0 p-0 font-bold"
-                                />
-                            </div>
-                        )}
-
-                        {/* MODE SEQUENCE HEADER */}
-                        {creationMode === 'SEQUENCE' && (
-                            <div className="mb-4 space-y-3">
-                                {/* Date picker for filtering sequences */}
-                                <div className="bg-amber-500/10 border border-amber-500/20 rounded-lg p-3 text-amber-300 text-sm font-medium flex items-center gap-2">
-                                    <Calendar className="h-4 w-4" />
-                                    <span className="text-amber-200 mr-2">Date de Tournage :</span>
-                                    <input
-                                        type="date"
-                                        value={targetDate}
-                                        onChange={(e) => { setTargetDate(e.target.value); setLinkedSequenceId(''); }}
-                                        className="bg-transparent border-none text-amber-300 focus:ring-0 p-0 font-bold"
-                                    />
-                                </div>
-
-                                {targetDate ? (
-                                    <div className="space-y-2">
-                                        <label className="text-sm font-medium text-slate-300">Sélectionner la Séquence</label>
-                                        <select
-                                            className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-3 py-2.5 text-white focus:outline-none focus:border-amber-500"
-                                            value={linkedSequenceId}
-                                            onChange={e => setLinkedSequenceId(e.target.value)}
-                                        >
-                                            <option value="">-- Choisir une séquence --</option>
-                                            {(project.pdtSequences || [])
-                                                .filter(seq => seq.date === targetDate)
-                                                .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }))
-                                                .map(seq => (
-                                                    <option key={seq.id} value={seq.id}>
-                                                        SEQ {seq.id} ({seq.decor || 'Sans décor'})
-                                                    </option>
-                                                ))}
-                                            {!(project.pdtSequences || []).some(s => s.date === targetDate) && (
-                                                <option value="" disabled>Aucune séquence ce jour-là</option>
-                                            )}
-                                        </select>
-                                        <p className="text-xs text-slate-500 italic">
-                                            Seules les séquences tournées le {new Date(targetDate).toLocaleDateString('fr-FR')} sont affichées.
-                                        </p>
-                                    </div>
-                                ) : (
-                                    <div className="text-center py-4 text-slate-500 text-sm">
-                                        Choisissez d'abord une date de tournage pour filtrer les séquences.
-                                    </div>
-                                )}
-                            </div>
-                        )}
-
-                        {/* MODE LOCATION HEADER */}
-                        {creationMode === 'LOCATION' && (
-                            <div className="mb-4 space-y-4 bg-cinema-900/50 p-3 rounded-lg border border-cinema-700">
-                                <div className="space-y-2">
-                                    <label className="text-sm font-medium text-slate-300">Lieu (PDT)</label>
-                                    <select
-                                        className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-3 py-2.5 text-white focus:outline-none focus:border-amber-500"
-                                        value={linkedLocation}
-                                        onChange={e => setLinkedLocation(e.target.value)}
-                                    >
-                                        <option value="">-- Choisir un lieu --</option>
-                                        {Array.from(new Set((project.pdtDays || [])
-                                            .map(d => d.linkedLocation || d.location)
-                                            .filter(l => l && l !== 'OFF' && l !== 'VACANCES')))
-                                            .sort()
-                                            .map(loc => (
-                                                <option key={loc} value={loc}>{loc}</option>
-                                            ))}
-                                    </select>
-                                </div>
-
-                                {linkedLocation && (
-                                    <>
-                                        {isMultiDay && linkType === 'SHOOTING' && (
-                                            <div className="flex items-center gap-4 bg-cinema-800 p-2 rounded-lg border border-cinema-700">
-                                                <div className="text-sm font-bold text-amber-500">Durée :</div>
-                                                <label className="flex items-center gap-2 cursor-pointer">
-                                                    <input
-                                                        type="radio"
-                                                        checked={!useFullDuration}
-                                                        onChange={() => setUseFullDuration(false)}
-                                                        className="text-amber-500 focus:ring-amber-500"
-                                                    />
-                                                    <span className="text-sm text-white">1er Jour (Standard)</span>
-                                                </label>
-                                                <label className="flex items-center gap-2 cursor-pointer">
-                                                    <input
-                                                        type="radio"
-                                                        checked={useFullDuration}
-                                                        onChange={() => setUseFullDuration(true)}
-                                                        className="text-amber-500 focus:ring-amber-500"
-                                                    />
-                                                    <span className="text-sm text-white">Toute la période</span>
-                                                </label>
-                                            </div>
-                                        )}
-
-
-                                    </>
-                                )}
-                            </div>
-                        )}
-
-                        {/* SUMMARY BLOCK (Visible for both Date & Sequence if targetDate exists) */}
-                        {targetDate && (
-                            <div className="mb-4 flex flex-col gap-1 text-xs text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 p-2 rounded">
-                                <div className="font-bold border-b border-emerald-500/20 pb-1 mb-1">
-                                    Tournage / Utilisation : {new Date(targetDate).toLocaleDateString('fr-FR')}
-                                </div>
-                                <div className="flex items-center gap-2">
-                                    <div className="w-24 font-bold uppercase">Aller (J-1)</div>
-                                    <Calendar className="h-3 w-3" />
-                                    {new Date(addingToDate || '').toLocaleDateString('fr-FR')}
-                                </div>
-                                {newType === 'roundtrip' && returnDate && (
-                                    <div className="flex items-center gap-2">
-                                        <div className="w-24 font-bold uppercase">Retour (J+1)</div>
-                                        <Calendar className="h-3 w-3" />
-                                        {new Date(returnDate).toLocaleDateString('fr-FR')}
-                                    </div>
-                                )}
-                            </div>
-                        )}
-
-                        {/* Roundtrip Return Date Picker (For Manual Adjustment) */}
-                        {newType === 'roundtrip' && (
-                            <div className="mb-4 space-y-2 bg-cinema-900/50 p-3 rounded-lg border border-cinema-700">
-                                <div className="flex items-center justify-between">
-                                    <label className="text-sm font-bold text-slate-300">Dates Aller-Retour</label>
-                                    {creationMode === 'DATE' && targetDate && <span className="text-xs text-slate-500">Ref: {new Date(targetDate).toLocaleDateString('fr-FR')}</span>}
-                                </div>
-                                <div className="grid grid-cols-2 gap-4">
-                                    <div>
-                                        <span className="text-xs text-slate-500 block mb-1">Date Aller (Enlèvement)</span>
-                                        <input
-                                            type="date"
-                                            value={addingToDate || ''}
-                                            onChange={(e) => setAddingToDate(e.target.value)}
-                                            className="w-full bg-cinema-800 border border-cinema-700 rounded px-2 py-1 text-white text-sm"
-                                        // Allow override? Yes.
-                                        />
-                                    </div>
-                                    <div>
-                                        <span className="text-xs text-slate-500 block mb-1">Date Retour (Restitution)</span>
-                                        <input
-                                            type="date"
-                                            value={returnDate || ''}
-                                            onChange={(e) => setReturnDate(e.target.value)}
-                                            className="w-full bg-cinema-800 border border-cinema-700 rounded px-2 py-1 text-white text-sm"
-                                        />
-                                    </div>
-                                </div>
-                            </div>
-                        )}
-
-                        <div className="grid grid-cols-2 gap-4">
-                            <div className="space-y-2">
-                                <label className="text-sm font-medium text-slate-300">Type</label>
-                                <select
-                                    className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-3 py-2.5 text-white focus:outline-none focus:border-amber-500"
-                                    value={newType}
-                                    onChange={e => setNewType(e.target.value as any)}
-                                >
-                                    <option value="pickup">Enlèvement (Chez Loueur)</option>
-                                    <option value="dropoff">Retour (Chez Loueur)</option>
-                                    <option value="pickup_set">Enlèvement Plateau</option>
-                                    <option value="dropoff_set">Retour Plateau</option>
-                                    <option value="roundtrip">Aller-Retour</option>
-                                </select>
-                            </div>
-                            <div className="grid grid-cols-2 gap-4">
-                                <div className="space-y-2">
-                                    <label className="text-sm font-medium text-slate-300">Heure</label>
-                                    <input
-                                        type="time"
-                                        className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-3 py-2.5 text-white focus:outline-none focus:border-amber-500"
-                                        value={newTime}
-                                        onChange={e => setNewTime(e.target.value)}
-                                    />
-                                </div>
-                                <div className="space-y-2">
-                                    <label className="text-sm font-medium text-slate-300">Type de Véhicule</label>
-                                    <select
-                                        className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-3 py-2.5 text-white focus:outline-none focus:border-amber-500"
-                                        value={newVehicle}
-                                        onChange={e => setNewVehicle(e.target.value as any)}
-                                    >
-                                        <option value="Van">Van / Utilitaire</option>
-                                        <option value="Truck">Porteur (Camion)</option>
-                                        <option value="HGV">Poids Lourd</option>
-                                        <option value="Car">Voiture</option>
-                                        <option value="Scooter">2 Roues</option>
-                                    </select>
-                                </div>
-                            </div>
-                        </div>
-
-
-                        {/* Sequence Link (DATE MODE ONLY) */}
-                        {creationMode === 'DATE' && (
-                            <div className="space-y-2">
-                                <label className="text-sm font-medium text-slate-300">Lier à une Séquence (Optionnel)</label>
-                                <select
-                                    className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-3 py-2.5 text-white focus:outline-none focus:border-amber-500"
-                                    value={linkedSequenceId}
-                                    onChange={e => setLinkedSequenceId(e.target.value)}
-                                >
-                                    <option value="">Aucune séquence liée</option>
-                                    {(project.pdtSequences || [])
-                                        .filter(seq => {
-                                            return seq.date === targetDate;
-                                        })
-                                        .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }))
-                                        .map(seq => (
-                                            <option key={seq.id} value={seq.id}>
-                                                SEQ {seq.id} ({seq.decor || 'Sans décor'})
-                                            </option>
-                                        ))}
-                                    {/* Fallback if list empty */}
-                                    {!(project.pdtSequences || []).some(s => s.date === targetDate) && (
-                                        <option value="" disabled>Aucune séquence ce jour-là</option>
-                                    )}
-                                </select>
-                                <p className="text-xs text-slate-500 italic">
-                                    Seules les séquences tournées le {targetDate ? new Date(targetDate).toLocaleDateString('fr-FR') : '...'} sont affichées.
-                                </p>
-                            </div>
-                        )}
-
-                        {/* Distance removed */}
-
-                        <div className="space-y-2">
-                            <label className="text-sm font-medium text-slate-300">Lieu / Loueur</label>
+                    <div className="space-y-4 animate-in fade-in duration-150">
+                        {/* 1. OÙ (Lieu / Loueur) */}
+                        <div className="space-y-1.5">
+                            <label className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                                1. Lieu / Loueur <span className="text-red-400">*</span>
+                            </label>
                             <div className="relative">
-                                <MapPin className="h-4 w-4 absolute left-3 top-3 text-slate-500" />
+                                <MapPin className="h-4 w-4 absolute left-3 top-3 text-amber-400" />
                                 <input
+                                    autoFocus
                                     type="text"
-                                    placeholder="Ex: TSF Caméra, Loge..."
+                                    placeholder="Ex: Vantage Paris, TSF Caméra, Studio Bry..."
                                     className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-4 py-2.5 pl-10 text-white focus:outline-none focus:border-amber-500"
                                     value={newLocation}
                                     onChange={e => setNewLocation(e.target.value)}
@@ -1207,27 +1203,222 @@ export const LogisticsWidget: React.FC = () => {
                             </div>
                         </div>
 
-                        <div className="space-y-2">
-                            <label className="text-sm font-medium text-slate-300">Description (Liste Matériel)</label>
+                        {/* 2. QUOI (Matériel / Description) */}
+                        <div className="space-y-1.5">
+                            <label className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                                2. Matériel / Détails
+                            </label>
                             <div className="relative">
                                 <Package className="h-4 w-4 absolute left-3 top-3 text-slate-500" />
                                 <textarea
-                                    placeholder="Ex: 10 Pellicules, Caméra B..."
-                                    className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-4 py-2.5 pl-10 text-white focus:outline-none focus:border-amber-500 min-h-[80px]"
+                                    rows={2}
+                                    placeholder="Ex: Caméra B + Hawk 65, Rig IR, 10 batteries..."
+                                    className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-4 py-2 pl-10 text-white text-sm focus:outline-none focus:border-amber-500"
                                     value={newDescription}
                                     onChange={e => setNewDescription(e.target.value)}
                                 />
                             </div>
                         </div>
 
+                        {/* 3. QUAND (Type + Dates) */}
+                        <div className="space-y-3 bg-cinema-900/60 p-3.5 rounded-xl border border-cinema-700">
+                            <div className="flex items-center justify-between gap-2">
+                                <label className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                                    3. Type & Dates
+                                </label>
+                                <select
+                                    className="bg-cinema-800 border border-cinema-700 rounded-lg px-2.5 py-1 text-xs font-bold text-amber-300 focus:outline-none focus:border-amber-500"
+                                    value={newType}
+                                    onChange={e => setNewType(e.target.value as any)}
+                                >
+                                    <option value="roundtrip">Aller-Retour</option>
+                                    <option value="pickup">Enlèvement (Loueur)</option>
+                                    <option value="usage">Tournage / Utilisation</option>
+                                    <option value="dropoff">Retour (Loueur)</option>
+                                    <option value="pickup_set">Enlèvement Plateau</option>
+                                    <option value="dropoff_set">Retour Plateau</option>
+                                </select>
+                            </div>
+
+                            {newType === 'roundtrip' ? (
+                                <div className="grid grid-cols-2 gap-3">
+                                    <div>
+                                        <span className="text-[11px] text-slate-400 block mb-1">Date Aller (Enlèvement)</span>
+                                        <input
+                                            type="date"
+                                            value={addingToDate || ''}
+                                            onChange={(e) => setAddingToDate(e.target.value)}
+                                            className="w-full bg-cinema-800 border border-cinema-700 rounded-lg px-2.5 py-1.5 text-white text-sm focus:outline-none focus:border-amber-500"
+                                        />
+                                    </div>
+                                    <div>
+                                        <span className="text-[11px] text-slate-400 block mb-1">Date Retour (Restitution)</span>
+                                        <input
+                                            type="date"
+                                            value={returnDate || ''}
+                                            onChange={(e) => setReturnDate(e.target.value)}
+                                            className="w-full bg-cinema-800 border border-cinema-700 rounded-lg px-2.5 py-1.5 text-white text-sm focus:outline-none focus:border-amber-500"
+                                        />
+                                    </div>
+                                </div>
+                            ) : (
+                                <div className="flex items-center gap-2 bg-cinema-800 border border-cinema-700 rounded-lg px-3 py-2">
+                                    <Calendar className="h-4 w-4 text-amber-400 shrink-0" />
+                                    <span className="text-xs text-slate-400">Date :</span>
+                                    <input
+                                        type="date"
+                                        value={targetDate || addingToDate || ''}
+                                        onChange={(e) => {
+                                            setTargetDate(e.target.value);
+                                            setAddingToDate(e.target.value);
+                                        }}
+                                        className="bg-transparent border-none text-white font-bold text-sm focus:ring-0 p-0 flex-1"
+                                    />
+                                </div>
+                            )}
+
+                            {newType === 'roundtrip' && addingToDate && returnDate && (
+                                <p className="text-[11px] text-emerald-300/90">
+                                    Les jours d'utilisation intermédiaires seront créés automatiquement entre le{' '}
+                                    {new Date(`${addingToDate}T12:00:00`).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' })} et le{' '}
+                                    {new Date(`${returnDate}T12:00:00`).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' })}.
+                                </p>
+                            )}
+                        </div>
+
+                        {/* COLLAPSIBLE ADVANCED OPTIONS */}
+                        <div className="border border-cinema-700 rounded-xl overflow-hidden bg-cinema-900/30">
+                            <button
+                                type="button"
+                                onClick={() => setShowAdvancedLogistics(v => !v)}
+                                className="w-full flex items-center justify-between px-3.5 py-2.5 text-xs font-bold text-slate-300 hover:text-white hover:bg-cinema-800/60 transition-colors"
+                            >
+                                <span>
+                                    + Options avancées (Heure : {newTime || '09:00'}, {newVehicle}
+                                    {linkedSequenceId ? `, SEQ ${linkedSequenceId}` : ''}
+                                    {linkedLocation ? `, ${linkedLocation}` : ''})
+                                </span>
+                                <ChevronDown className={`h-4 w-4 transition-transform ${showAdvancedLogistics ? 'rotate-180 text-amber-400' : 'text-slate-500'}`} />
+                            </button>
+
+                            {showAdvancedLogistics && (
+                                <div className="p-3.5 pt-2 border-t border-cinema-700/70 space-y-3 animate-in fade-in slide-in-from-top-1 duration-150">
+                                    {/* Time & Vehicle */}
+                                    <div className="grid grid-cols-2 gap-3">
+                                        <div>
+                                            <label className="text-[11px] font-semibold text-slate-400 block mb-1">Heure</label>
+                                            <input
+                                                type="time"
+                                                className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-amber-500"
+                                                value={newTime}
+                                                onChange={e => setNewTime(e.target.value)}
+                                            />
+                                        </div>
+                                        <div>
+                                            <label className="text-[11px] font-semibold text-slate-400 block mb-1">Véhicule</label>
+                                            <select
+                                                className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-amber-500"
+                                                value={newVehicle}
+                                                onChange={e => setNewVehicle(e.target.value as any)}
+                                            >
+                                                <option value="Van">Van / Utilitaire</option>
+                                                <option value="Truck">Porteur (Camion)</option>
+                                                <option value="HGV">Poids Lourd</option>
+                                                <option value="Car">Voiture</option>
+                                                <option value="Scooter">2 Roues</option>
+                                            </select>
+                                        </div>
+                                    </div>
+
+                                    {/* PDT Link Mode Switcher */}
+                                    <div>
+                                        <label className="text-[11px] font-semibold text-slate-400 block mb-1.5">Lien Plan de Travail (PDT)</label>
+                                        <div className="grid grid-cols-3 gap-1.5 bg-cinema-900 p-1 rounded-lg border border-cinema-700">
+                                            {([
+                                                { id: 'DATE', label: 'Date libre' },
+                                                { id: 'SEQUENCE', label: 'Séquence PDT' },
+                                                { id: 'LOCATION', label: 'Lieu PDT' },
+                                            ] as const).map(m => (
+                                                <button
+                                                    key={m.id}
+                                                    type="button"
+                                                    onClick={() => setCreationMode(m.id)}
+                                                    className={`py-1 rounded text-[11px] font-bold transition-colors ${creationMode === m.id ? 'bg-amber-500 text-cinema-950' : 'text-slate-400 hover:text-white'}`}
+                                                >
+                                                    {m.label}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+
+                                    {creationMode === 'SEQUENCE' && (
+                                        <div className="space-y-2">
+                                            <input
+                                                type="date"
+                                                value={targetDate}
+                                                onChange={(e) => { setTargetDate(e.target.value); setLinkedSequenceId(''); }}
+                                                className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-3 py-1.5 text-xs text-amber-300 font-bold"
+                                            />
+                                            <select
+                                                className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500"
+                                                value={linkedSequenceId}
+                                                onChange={e => setLinkedSequenceId(e.target.value)}
+                                            >
+                                                <option value="">-- Choisir une séquence du {targetDate || '...'} --</option>
+                                                {(project.pdtSequences || [])
+                                                    .filter(seq => seq.date === targetDate)
+                                                    .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }))
+                                                    .map(seq => (
+                                                        <option key={seq.id} value={seq.id}>
+                                                            SEQ {seq.id} ({seq.decor || 'Sans décor'})
+                                                        </option>
+                                                    ))}
+                                            </select>
+                                        </div>
+                                    )}
+
+                                    {creationMode === 'LOCATION' && (
+                                        <div className="space-y-2">
+                                            <select
+                                                className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-500"
+                                                value={linkedLocation}
+                                                onChange={e => setLinkedLocation(e.target.value)}
+                                            >
+                                                <option value="">-- Choisir un lieu du PDT --</option>
+                                                {Array.from(new Set((project.pdtDays || [])
+                                                    .map(d => d.linkedLocation || d.location)
+                                                    .filter(l => l && l !== 'OFF' && l !== 'VACANCES')))
+                                                    .sort()
+                                                    .map(loc => (
+                                                        <option key={loc} value={loc}>{loc}</option>
+                                                    ))}
+                                            </select>
+                                            {linkedLocation && isMultiDay && linkType === 'SHOOTING' && (
+                                                <div className="flex items-center gap-4 text-xs text-slate-300">
+                                                    <label className="flex items-center gap-1.5 cursor-pointer">
+                                                        <input type="radio" checked={!useFullDuration} onChange={() => setUseFullDuration(false)} />
+                                                        <span>1er Jour</span>
+                                                    </label>
+                                                    <label className="flex items-center gap-1.5 cursor-pointer">
+                                                        <input type="radio" checked={useFullDuration} onChange={() => setUseFullDuration(true)} />
+                                                        <span>Toute la période</span>
+                                                    </label>
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+
                         {/* SATURDAY WARNING */}
-                        {((addingToDate && new Date(addingToDate).getDay() === 6) || (returnDate && new Date(returnDate).getDay() === 6)) && (
+                        {((addingToDate && new Date(`${addingToDate}T12:00:00`).getDay() === 6) || (returnDate && new Date(`${returnDate}T12:00:00`).getDay() === 6)) && (
                             <div className="bg-amber-500/10 border border-amber-500/50 rounded-lg p-3 flex items-start gap-3 animate-in fade-in slide-in-from-top-2">
                                 <AlertTriangle className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
-                                <div className="text-sm text-amber-200">
+                                <div className="text-xs text-amber-200">
                                     <p className="font-bold">Attention : Enlèvement/Retour le Samedi</p>
                                     <p>
-                                        L'enlèvement ou le retour tombe un samedi. Veuillez vérifier que <span className="font-bold text-white">{newLocation || 'le loueur'}</span> est bien ouvert ce jour-là.
+                                        Vérifiez que <span className="font-bold text-white">{newLocation || 'le loueur'}</span> est bien ouvert ce jour-là.
                                     </p>
                                 </div>
                             </div>
@@ -1543,14 +1734,38 @@ export const LogisticsWidget: React.FC = () => {
                         </div>
                     </div>
 
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex bg-cinema-900 p-1 rounded-lg border border-cinema-700">
+                            <button
+                                onClick={() => setViewMode('MY_REQUESTS')}
+                                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold text-slate-400 hover:text-white transition-colors"
+                            >
+                                <LayoutGrid className="h-3.5 w-3.5" />
+                                Calendrier
+                            </button>
+                            <button
+                                onClick={() => setViewMode('OVERVIEW')}
+                                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold bg-amber-500 text-cinema-900 transition-colors"
+                            >
+                                <List className="h-3.5 w-3.5" />
+                                Liste
+                            </button>
+                        </div>
                         {renderGoogleAgendaButton(false)}
                         <button
-                            onClick={() => setViewMode('MY_REQUESTS')}
-                            className="bg-cinema-700 hover:bg-cinema-600 text-white px-4 py-2 rounded-lg font-medium transition-colors flex items-center gap-2"
+                            onClick={() => {
+                                const today = new Date().toISOString().split('T')[0];
+                                setAddingToDate(today);
+                                setTargetDate(today);
+                                setCreationMode('DATE');
+                                setModalStep('FORM');
+                                setShowAdvancedLogistics(false);
+                                setIsModalOpen(true);
+                            }}
+                            className="bg-amber-600 hover:bg-amber-500 text-white px-4 py-2 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 shadow-lg shadow-amber-500/20"
                         >
-                            <Truck className="h-4 w-4" />
-                            Vue Calendrier
+                            <Plus className="h-4 w-4" />
+                            <span>Nouvelle Demande</span>
                         </button>
                     </div>
                 </div>
@@ -1601,8 +1816,8 @@ export const LogisticsWidget: React.FC = () => {
                                                     {dayRequests.map(req => (
                                                         <div
                                                             key={req.id}
-                                                            onClick={() => req.type !== 'usage' && !req.pendingDate && openEditModal(req)}
-                                                            className={`group bg-cinema-900 rounded-lg border flex flex-col hover:border-amber-500 ${req.pendingDate ? 'border-amber-500/50 bg-amber-500/5' : 'border-cinema-700'} ${req.type === 'usage' ? 'opacity-70 cursor-default' : req.pendingDate ? 'cursor-default' : 'cursor-pointer'} ${req.type === 'pickup' ? 'border-l-4 border-l-amber-500' :
+                                                            onClick={() => !req.pendingDate && openEditModal(req)}
+                                                            className={`group bg-cinema-900 rounded-lg border flex flex-col hover:border-amber-500 ${req.pendingDate ? 'border-amber-500/50 bg-amber-500/5' : 'border-cinema-700'} ${req.pendingDate ? 'cursor-default' : 'cursor-pointer'} ${req.type === 'pickup' ? 'border-l-4 border-l-amber-500' :
                                                                 req.type === 'dropoff' ? 'border-l-4 border-l-blue-500' :
                                                                     req.type === 'usage' ? 'border-l-4 border-l-emerald-500' : ''
                                                                 }`}
@@ -1611,9 +1826,17 @@ export const LogisticsWidget: React.FC = () => {
                                                                 <div className="flex items-center gap-3 overflow-hidden">
                                                                     <span className={`text-[10px] uppercase font-bold px-1.5 py-0.5 rounded shrink-0 ${req.type === 'pickup' ? 'bg-amber-500/20 text-amber-500' :
                                                                         req.type === 'dropoff' ? 'bg-blue-500/20 text-blue-400' :
-                                                                            'bg-emerald-500/20 text-emerald-500'
+                                                                            req.type === 'pickup_set' ? 'bg-lime-500/20 text-lime-400' :
+                                                                                req.type === 'dropoff_set' ? 'bg-cyan-500/20 text-cyan-400' :
+                                                                                    req.type === 'roundtrip' ? 'bg-purple-500/20 text-purple-400' :
+                                                                                        'bg-emerald-500/20 text-emerald-500'
                                                                         }`}>
-                                                                        {req.type === 'pickup' ? 'Enlèvement' : req.type === 'dropoff' ? 'Retour' : 'Utilisation'}
+                                                                        {req.type === 'pickup' ? 'Enlèvement' :
+                                                                            req.type === 'dropoff' ? 'Retour' :
+                                                                                req.type === 'pickup_set' ? 'Enl. Plat.' :
+                                                                                    req.type === 'dropoff_set' ? 'Ret. Plat.' :
+                                                                                        req.type === 'roundtrip' ? 'Aller-Retour' :
+                                                                                            'Utilisation'}
                                                                     </span>
 
                                                                     {/* SATURDAY WARNING BADGE */}
@@ -1715,234 +1938,111 @@ export const LogisticsWidget: React.FC = () => {
         );
     }
 
-    // 2. DEPARTMENT MODAL & VIEW (Or Requests View)
+    // 2. MONTHLY CALENDAR VIEW (Same UX as Rétro-Planning)
     return (
-        <div className="space-y-6 max-w-7xl mx-auto p-4 md:p-8">
-            <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-cinema-800 p-6 rounded-xl border border-cinema-700">
+        <div className="space-y-5 max-w-7xl mx-auto p-4 md:p-8 pb-20">
+            <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 bg-cinema-800 p-5 md:p-6 rounded-xl border border-cinema-700 shadow-lg">
                 <div className="flex items-center gap-4">
-                    <div className="p-3 bg-amber-500/20 rounded-xl text-amber-400">
-                        <Truck className="h-8 w-8" />
+                    <div className="p-3 bg-amber-500/15 border border-amber-500/30 rounded-xl text-amber-400">
+                        <Truck className="h-7 w-7" />
                     </div>
                     <div>
-                        <h2 className="text-2xl font-bold text-white">Aller-Retour Matériel</h2>
-                        <p className="text-slate-400">
-                            {(user?.department === 'PRODUCTION' && currentDept === 'PRODUCTION') ? 'Mes Transports' : `${currentDept} - Demandes de transport`}
+                        <h2 className="text-2xl font-bold text-white flex flex-wrap items-center gap-2">
+                            <span>Aller-Retour Matériel</span>
+                            <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-cinema-900 border border-cinema-700 text-slate-300">
+                                {activeViewRequests.length} transport{activeViewRequests.length > 1 ? 's' : ''}
+                            </span>
+                        </h2>
+                        <p className="text-sm text-slate-400 mt-0.5">
+                            {showAllDeptsInCalendar ? "Tous les départements — Calendrier mensuel" : `${activeCalendarDept} — Demandes de transport`}
                         </p>
                     </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                    {/* View Toggle */}
+                    <div className="flex bg-cinema-900 p-1 rounded-lg border border-cinema-700">
+                        <button
+                            onClick={() => setViewMode('MY_REQUESTS')}
+                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold bg-amber-500 text-cinema-900 transition-colors"
+                        >
+                            <LayoutGrid className="h-3.5 w-3.5" />
+                            Calendrier
+                        </button>
+                        <button
+                            onClick={() => setViewMode('OVERVIEW')}
+                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-bold text-slate-400 hover:text-white transition-colors"
+                        >
+                            <List className="h-3.5 w-3.5" />
+                            Liste
+                        </button>
+                    </div>
+
                     {/* Department Selector for Production/Régie */}
-                    {(user?.department === 'PRODUCTION' || user?.department === Department.REGIE) && (
+                    {isProdOrRegie && (
                         <div className="relative">
                             <select
-                                className="bg-cinema-900 text-white border border-cinema-700 rounded-lg pl-3 pr-8 py-2 appearance-none focus:outline-none focus:border-amber-500 cursor-pointer font-bold"
-                                value={currentDept} // Controlled by global context
+                                className="bg-cinema-900 text-white text-xs border border-cinema-700 rounded-lg pl-3 pr-8 py-2 appearance-none focus:outline-none focus:border-amber-500 cursor-pointer font-bold"
+                                value={currentDept}
                                 onChange={(e) => setCurrentDept(e.target.value)}
                             >
-                                <option value="PRODUCTION">PRODUCTION</option>
+                                <option value="PRODUCTION">Tous (PRODUCTION)</option>
                                 {Object.values(Department).map(dept => (
                                     <option key={dept} value={dept}>{dept}</option>
                                 ))}
                             </select>
-                            <ChevronDown className="h-4 w-4 text-slate-400 absolute right-2 top-3 pointer-events-none" />
+                            <ChevronDown className="h-3.5 w-3.5 text-slate-400 absolute right-2.5 top-2.5 pointer-events-none" />
                         </div>
                     )}
 
-                    <button
-                        onClick={() => {
-                            setAddingToDate(new Date().toISOString().split('T')[0]);
-                            setModalStep('SELECTION');
-                            setIsModalOpen(true);
-                        }}
-                        className="bg-amber-600 hover:bg-amber-500 text-white px-4 py-2 rounded-lg font-bold transition-colors flex items-center gap-2 shadow-lg shadow-amber-500/20"
-                    >
-                        <Plus className="h-4 w-4" />
-                        <span className="hidden md:inline">Nouvelle Demande</span>
-                        <span className="md:hidden">+</span>
-                    </button>
+                    <label className="bg-cinema-900 hover:bg-cinema-700 text-slate-200 border border-cinema-700 px-3 py-2 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer" title="Importer un planning logistique (.json)">
+                        <Upload className="h-3.5 w-3.5 text-amber-400" />
+                        <span className="hidden sm:inline">Importer JSON</span>
+                        <input type="file" accept=".json" className="hidden" onChange={handleImportLogisticsJson} />
+                    </label>
                     {renderGoogleAgendaButton(false)}
                     <button
-                        onClick={() => setViewMode('OVERVIEW')}
-                        className="bg-cinema-700 hover:bg-cinema-600 text-white px-4 py-2 rounded-lg font-medium transition-colors flex items-center gap-2"
+                        onClick={() => {
+                            const today = new Date().toISOString().split('T')[0];
+                            setAddingToDate(today);
+                            setTargetDate(today);
+                            setCreationMode('DATE');
+                            setModalStep('FORM');
+                            setShowAdvancedLogistics(false);
+                            setIsModalOpen(true);
+                        }}
+                        className="bg-amber-600 hover:bg-amber-500 text-white px-4 py-2 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 shadow-lg shadow-amber-500/20"
                     >
-                        <Truck className="h-4 w-4" />
-                        <span className="hidden md:inline">Vue Globale</span>
-                    </button>
-                </div>
-
-                <div className="flex items-center gap-4 bg-cinema-900 rounded-lg p-1 border border-cinema-700">
-                    <button onClick={() => changeWeek('prev')} className="p-2 text-slate-400 hover:text-white transition-colors">
-                        <ChevronLeft className="h-5 w-5" />
-                    </button>
-                    <div className="text-center px-4">
-                        <div className="text-xs text-slate-500 uppercase font-bold">Semaine du</div>
-                        <div className="text-white font-mono">{weekStart.toLocaleDateString()}</div>
-                    </div>
-                    <button onClick={() => changeWeek('next')} className="p-2 text-slate-400 hover:text-white transition-colors">
-                        <ChevronRight className="h-5 w-5" />
+                        <Plus className="h-4 w-4" />
+                        <span>Nouvelle Demande</span>
                     </button>
                 </div>
             </div>
 
-            {/* Matrix */}
-            <div className="relative">
-                {/* Navigation Zones */}
-                {isDragging && (
-                    <>
-                        <div
-                            className="absolute -left-4 top-0 bottom-0 w-20 bg-gradient-to-r from-amber-500/20 to-transparent z-50 flex items-center justify-start pl-2 transition-opacity opacity-0 hover:opacity-100 rounded-l-xl"
-                            onDragOver={(e) => handleZoneDragOver(e, 'prev')}
-                        >
-                            <ChevronLeft className="w-8 h-8 text-amber-400 animate-pulse" />
-                        </div>
-
-                        <div
-                            className="absolute -right-4 top-0 bottom-0 w-20 bg-gradient-to-l from-amber-500/20 to-transparent z-50 flex items-center justify-end pr-2 transition-opacity opacity-0 hover:opacity-100 rounded-r-xl"
-                            onDragOver={(e) => handleZoneDragOver(e, 'next')}
-                        >
-                            <ChevronRightIcon className="w-8 h-8 text-amber-400 animate-pulse" />
-                        </div>
-                    </>
-                )}
-
-                <div className="grid grid-cols-1 lg:grid-cols-7 gap-4">
-                    {days.map((day) => {
-                        const dateStr = day.toISOString().split('T')[0];
-                        const isToday = new Date().toISOString().split('T')[0] === dateStr;
-                        const isWeekend = day.getDay() === 0 || day.getDay() === 6;
-                        const requests = getRequests(dateStr, (user?.department === 'PRODUCTION' || user?.department === Department.REGIE) ? currentDept : user?.department || '');
-                        // If user is not Production/Regie, filtering is already done by passing user.department as 'dept' to getRequests.
-                        // However, getRequests logic above matches EXACTLY 'dept'.
-                        // For Global View in Production mode (matrix), it filters by `currentDept` which can be everything?
-                        // Actually the matrix view above (Calendar View) is ALREADY filtered correctly because it passes `currentDept` or `user.department`.
-                        // The issue is the "Overview" view below.
-
-                        // Wait, I am editing the Calendar view here. The prompt is about Global View (Overview).
-                        // The user said "Global View" but they might mean the Matrix/Calendar view seen by everyone?
-                        // "n'a pas lue global... ce serait bien que tout les départements aient la vue globale"
-                        // The button I enabled above switches `viewMode` to 'OVERVIEW'.
-                        // So I need to modify the block that HANDLES `viewMode === 'OVERVIEW'`.
-
-
-                        return (
-                            <div
-                                key={dateStr}
-                                onDragOver={handleDayDragOver}
-                                onDrop={(e) => handleDropOnDay(e, dateStr)}
-                                className={`rounded-xl border flex flex-col h-full min-h-[300px] transition-colors
-                                                ${isToday ? 'border-amber-500 shadow-[0_0_15px_rgba(245,158,11,0.2)]' : 'border-cinema-700'}
-                                                ${isDragging ? 'hover:bg-cinema-700/50' : ''}
-                                                ${isWeekend && !isToday ? 'bg-black/40' : 'bg-cinema-800'}
-                                            `}
-                            >
-                                <div className={`p-3 text-center border-b ${isToday ? 'bg-amber-500/10 border-amber-500' : 'bg-cinema-900/50 border-cinema-700'}`}>
-                                    <div className={`text-sm font-bold uppercase ${isToday ? 'text-amber-400' : 'text-slate-400'}`}>
-                                        {day.toLocaleDateString('fr-FR', { weekday: 'short' }).replace('.', '')}
-                                    </div>
-                                    <div className={`text-xl font-bold ${isToday ? 'text-white' : 'text-slate-200'}`}>
-                                        {day.getDate()}
-                                    </div>
-                                </div>
-
-                                <div className="flex-1 p-3 space-y-3 overflow-y-auto">
-                                    <div className="h-full flex flex-col">
-                                        <div className="flex-1 space-y-2">
-                                            {requests.length > 0 ? requests.map(req => (
-                                                <div
-                                                    key={req.id}
-                                                    draggable
-                                                    onClick={() => req.type !== 'usage' && !req.pendingDate && openEditModal(req)}
-                                                    onDragStart={(e) => handleDragStart(e, req)}
-                                                    onDragEnd={handleDragEndGlobal}
-                                                    className={`bg-slate-700/30 p-2 rounded-lg border hover:border-slate-600 transition-colors group relative cursor-pointer active:cursor-grabbing ${req.type === 'pickup' ? 'border-l-4 border-l-amber-500 border-t-transparent border-r-transparent border-b-transparent' :
-                                                        req.type === 'dropoff' ? 'border-l-4 border-l-blue-500 border-t-transparent border-r-transparent border-b-transparent' :
-                                                            req.type === 'usage' ? 'border-l-4 border-l-emerald-500 border-t-transparent border-r-transparent border-b-transparent' :
-                                                                'border-transparent'
-                                                        }`}
-                                                >
-                                                    <div className="flex justify-between items-start mb-1">
-                                                        <span className={`text-[10px] uppercase font-bold px-1.5 py-0.5 rounded ${req.type === 'pickup' ? 'bg-amber-500/20 text-amber-500' :
-                                                            req.type === 'dropoff' ? 'bg-blue-500/20 text-blue-400' :
-                                                                req.type === 'usage' ? 'bg-emerald-500/20 text-emerald-500' :
-                                                                    req.type === 'pickup_set' ? 'bg-lime-500/20 text-lime-400' :
-                                                                        req.type === 'dropoff_set' ? 'bg-cyan-500/20 text-cyan-400' :
-                                                                            'bg-purple-500/20 text-purple-400'
-                                                            }`}>
-                                                            {req.type === 'pickup' ? 'Enlèvement' :
-                                                                req.type === 'dropoff' ? 'Retour' :
-                                                                    req.type === 'usage' ? 'Tournage' :
-                                                                        req.type === 'pickup_set' ? 'Enl. Plat.' :
-                                                                            req.type === 'dropoff_set' ? 'Ret. Plat.' :
-                                                                                'A/R'}
-                                                        </span>
-                                                        <span className="text-xs font-mono text-slate-400">{req.time}</span>
-                                                    </div>
-
-                                                    {/* SATURDAY WARNING BADGE */}
-                                                    {(dateStr && new Date(dateStr).getDay() === 6 && (req.type === 'pickup' || req.type === 'dropoff')) && (
-                                                        <div className="mb-1 flex items-center gap-1.5 text-amber-500 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20">
-                                                            <AlertTriangle className="h-3 w-3" />
-                                                            <span className="text-[10px] font-bold uppercase">Attention : Samedi</span>
-                                                        </div>
-                                                    )}
-
-                                                    <div className="font-bold text-white text-sm truncate">{req.location}</div>
-                                                    {req.description && (
-                                                        <div className="text-xs text-slate-400 truncate mt-0.5">
-                                                            {req.description}
-                                                        </div>
-                                                    )}
-                                                    {req.linkedSequenceId && (
-                                                        <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-[10px] font-bold text-emerald-400">
-                                                            <div className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                                                            SEQ {req.linkedSequenceId}
-                                                        </div>
-                                                    )}
-
-                                                    <div className="absolute top-1 right-1 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                                                        <button
-                                                            onClick={(e) => handleOpenGoogleEvent(e, req)}
-                                                            className="text-slate-500 hover:text-blue-400"
-                                                            title="Ajouter à Google Agenda"
-                                                        >
-                                                            <CalendarPlus className="h-3 w-3" />
-                                                        </button>
-                                                        <button
-                                                            onClick={(e) => { e.stopPropagation(); handleDelete(req.id); }}
-                                                            className="text-slate-500 hover:text-red-400"
-                                                            title="Supprimer"
-                                                        >
-                                                            <X className="h-3 w-3" />
-                                                        </button>
-                                                    </div>
-                                                </div>
-                                            )) : (
-                                                !addingToDate && (
-                                                    <div onClick={() => { setAddingToDate(dateStr); setModalStep('SELECTION'); setIsModalOpen(true); }} className="h-full flex flex-col items-center justify-center text-slate-600 hover:text-amber-400 cursor-pointer transition-colors border-2 border-dashed border-cinema-700 hover:border-amber-500/50 rounded-lg p-4 min-h-[100px]">
-                                                        <Plus className="h-6 w-6 mb-2" />
-                                                        <span className="text-xs font-medium">Demander</span>
-                                                    </div>
-                                                )
-                                            )}
-                                        </div>
-
-                                        {addingToDate !== dateStr && requests.length > 0 && (
-                                            <button
-                                                onClick={() => { setAddingToDate(dateStr); setModalStep('SELECTION'); setIsModalOpen(true); }}
-                                                className="mt-2 w-full py-2 flex items-center justify-center gap-2 text-xs text-slate-500 hover:text-amber-400 hover:bg-cinema-700/30 rounded-lg transition-colors border border-transparent hover:border-cinema-700"
-                                            >
-                                                <Plus className="h-3 w-3" />
-                                                Ajouter
-                                            </button>
-                                        )}
-                                    </div>
-                                </div>
-                            </div>
-                        );
-                    })}
-                </div>
-            </div>
+            {/* Monthly Calendar (matching Rétro-Planning UX) */}
+            <LogisticsMonthCalendar
+                requests={activeViewRequests}
+                pdtDays={project.pdtDays || []}
+                shootingStartDate={project.shootingStartDate}
+                showDepartmentBadge={showAllDeptsInCalendar}
+                canValidatePendingDate={(req) => user?.department === req.department || user?.department === 'PRODUCTION'}
+                onAddForDate={(dateStr) => {
+                    setAddingToDate(dateStr);
+                    setTargetDate(dateStr);
+                    setCreationMode('DATE');
+                    setModalStep('FORM');
+                    setShowAdvancedLogistics(false);
+                    setIsModalOpen(true);
+                }}
+                onEditRequest={openEditModal}
+                onDeleteRequest={handleDelete}
+                onOpenGoogleEvent={handleOpenGoogleEvent}
+                onValidateTransport={handleValidateTransport}
+                onRejectTransport={handleRejectTransport}
+                onDragStart={handleDragStart}
+                onDragEnd={handleDragEndGlobal}
+                onDropOnDay={handleDropOnDay}
+            />
 
             {/* CUSTOM CONFIRM DIALOG */}
             {confirmDialog && (
