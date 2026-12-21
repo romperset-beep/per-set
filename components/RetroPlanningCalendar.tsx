@@ -944,29 +944,55 @@ export const RetroPlanningCalendar: React.FC = () => {
       {/* CALENDAR VIEW */}
       {viewMode === 'CALENDAR' && (
         <div className="space-y-4">
+          {/* Active Filter Warning Banner (so users on mobile never wonder why events are hidden!) */}
+          {(categoryFilter !== 'ALL' || scopePreset !== 'ALL' || searchQuery.trim() !== '') && (
+            <div className="bg-amber-500/15 border border-amber-500/40 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-amber-200 font-semibold">
+                Filtre actif : <strong className="text-white">{filteredEvents.length}</strong> / {events.length} événements affichés
+                {categoryFilter !== 'ALL' && (
+                  <span>
+                    {' '}({categoryFilter === 'ALERTS' ? 'Alertes' : CATEGORY_META[categoryFilter].label})
+                  </span>
+                )}
+              </span>
+              <button
+                onClick={() => {
+                  setCategoryFilter('ALL');
+                  setScopePreset('ALL');
+                  setSearchQuery('');
+                }}
+                className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-cinema-950 font-extrabold transition-colors"
+              >
+                Tout afficher ({events.length})
+              </button>
+            </div>
+          )}
+
           {/* Month Controls & Quick Jump Pills */}
-          <div className="bg-cinema-800 rounded-xl p-4 border border-cinema-700 flex flex-col md:flex-row md:items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => shiftMonth(-1)}
-                className="p-2 rounded-lg bg-cinema-900 border border-cinema-700 text-slate-300 hover:text-white hover:border-slate-500 transition-colors"
-                title="Mois précédent"
-              >
-                <ChevronLeft className="h-4 w-4" />
-              </button>
-              <h3 className="text-lg font-bold text-white min-w-[170px] text-center">
-                {MONTHS_FR[currentMonth.month]} {currentMonth.year}
-              </h3>
-              <button
-                onClick={() => shiftMonth(1)}
-                className="p-2 rounded-lg bg-cinema-900 border border-cinema-700 text-slate-300 hover:text-white hover:border-slate-500 transition-colors"
-                title="Mois suivant"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </button>
+          <div className="bg-cinema-800 rounded-xl p-3.5 sm:p-4 border border-cinema-700 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between sm:justify-start gap-2 w-full md:w-auto">
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                <button
+                  onClick={() => shiftMonth(-1)}
+                  className="p-2 rounded-lg bg-cinema-900 border border-cinema-700 text-slate-300 hover:text-white hover:border-slate-500 transition-colors shrink-0"
+                  title="Mois précédent"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                <h3 className="text-base sm:text-lg font-bold text-white min-w-[130px] sm:min-w-[165px] text-center">
+                  {MONTHS_FR[currentMonth.month]} {currentMonth.year}
+                </h3>
+                <button
+                  onClick={() => shiftMonth(1)}
+                  className="p-2 rounded-lg bg-cinema-900 border border-cinema-700 text-slate-300 hover:text-white hover:border-slate-500 transition-colors shrink-0"
+                  title="Mois suivant"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
               <button
                 onClick={() => jumpToDate(todayIso)}
-                className="ml-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-cinema-900 border border-cinema-700 text-slate-300 hover:text-white transition-colors"
+                className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-cinema-900 border border-cinema-700 text-slate-300 hover:text-white transition-colors shrink-0"
               >
                 Aujourd'hui
               </button>
