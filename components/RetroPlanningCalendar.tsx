@@ -1174,8 +1174,13 @@ export const RetroPlanningCalendar: React.FC = () => {
                                 +{dayEvents.length - 6}
                               </span>
                             )}
-                            {pdtDay?.type === 'SHOOT' && (
-                              <span className="w-2 h-2 rounded-full bg-emerald-400 ring-1 ring-emerald-200/50" />
+                            {pdtDay?.type === 'SHOOT' && pdtDay.dayNumber && (
+                              <span
+                                className="text-[8px] leading-none font-bold px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                                title={`PDT J${pdtDay.dayNumber}${pdtDay.location ? ` · ${pdtDay.location}` : ''}`}
+                              >
+                                J{pdtDay.dayNumber}
+                              </span>
                             )}
                           </div>
                         </div>
