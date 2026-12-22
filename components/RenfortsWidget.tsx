@@ -357,8 +357,8 @@ export const RenfortsWidget: React.FC = () => {
                     email: newEmail.trim(),
                     role: newRole.trim(),
                     linkedSequenceId: linkedSequenceId || null,
-                    linkedLocation: linkedLocation || undefined,
-                    linkType: entry.type,
+                    ...(linkedLocation ? { linkedLocation } : {}),
+                    ...(entry.type ? { linkType: entry.type } : {}),
                     dayOffset: entry.offset,
                     duration: (entry.type === 'PRELIGHT' ? durations.PRELIGHT : (entry.type === 'DEMONTAGE' ? durations.DEMONTAGE : 1)),
                     validationStatus: (user?.department === 'PRODUCTION' ? 'APPROVED' : 'PENDING') as 'APPROVED' | 'PENDING' // Auto-approve Production, otherwise pending

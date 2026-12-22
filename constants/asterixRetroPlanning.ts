@@ -1,6 +1,6 @@
 import { Department, RetroPlanningEvent } from '../types';
 
-export const ASTERIX_RETRO_PLANNING_VERSION = '#01 (17/12/2026)';
+export const ASTERIX_RETRO_PLANNING_VERSION = '#02 (22/12/2026)';
 
 export const ASTERIX_RETRO_PLANNING_V1: RetroPlanningEvent[] = [
   // =========================================================================
@@ -311,14 +311,14 @@ export const ASTERIX_RETRO_PLANNING_V1: RetroPlanningEvent[] = [
   },
   {
     id: 'rp01_cam_weiden',
-    title: 'Couverture Weiden (Hawk 65 + Kipon) & Démo Moon Smart Focus',
+    title: 'Couverture Weiden (Hawk 65 + Kipon)',
     startDate: '2027-01-12',
     endDate: '2027-01-16',
     category: 'TECH',
     department: Department.CAMERA,
     location: 'Weiden / Vantage',
     description:
-      'Réception diamètres exacts Hawk 65 + Kipon (Weiden) → table crops Plan B. Démo live Moon Smart Focus.',
+      'Réception diamètres exacts Hawk 65 + Kipon (atelier Vantage Weiden — lens covering test tool) → table crops Plan B.',
     status: 'TODO',
     cameraFocus: true,
     version: '#01',

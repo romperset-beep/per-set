@@ -17,7 +17,6 @@ import {
   CalendarPlus,
   Truck,
   Clapperboard,
-  RotateCcw,
   Check,
   Search,
   Users,
@@ -293,10 +292,16 @@ export const RetroPlanningCalendar: React.FC = () => {
     return { year: now.getFullYear(), month: now.getMonth() };
   });
   const [selectedDay, setSelectedDay] = useState<string>(todayIso);
-  const [categoryFilter, setCategoryFilter] = useState<RetroPlanningCategory | 'ALL' | 'ALERTS'>('ALL');
+  const [selectedCategories, setSelectedCategories] = useState<Array<RetroPlanningCategory | 'ALERTS'>>([]);
   const [showPdtOverlay, setShowPdtOverlay] = useState<boolean>(true);
   const [showLogisticsOverlay, setShowLogisticsOverlay] = useState<boolean>(false);
   const [isImportingPdf, setIsImportingPdf] = useState<boolean>(false);
+
+  const toggleCategoryFilter = (cat: RetroPlanningCategory | 'ALERTS') => {
+    setSelectedCategories((prev) =>
+      prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
+    );
+  };
 
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -341,10 +346,15 @@ export const RetroPlanningCalendar: React.FC = () => {
   }, [events, scopePreset, searchQuery]);
 
   const filteredEvents = useMemo(() => {
-    if (categoryFilter === 'ALL') return scopedEvents;
-    if (categoryFilter === 'ALERTS') return scopedEvents.filter((e) => Boolean(e.alertNote));
-    return scopedEvents.filter((e) => e.category === categoryFilter);
-  }, [scopedEvents, categoryFilter]);
+    if (selectedCategories.length === 0) return scopedEvents;
+    const includeAlerts = selectedCategories.includes('ALERTS');
+    const selectedCats = new Set(
+      selectedCategories.filter((c): c is RetroPlanningCategory => c !== 'ALERTS')
+    );
+    return scopedEvents.filter(
+      (e) => selectedCats.has(e.category) || (includeAlerts && Boolean(e.alertNote))
+    );
+  }, [scopedEvents, selectedCategories]);
 
   const unresolvedAlerts = useMemo(
     () => events.filter((e) => Boolean(e.alertNote) && !e.alertResolved && e.status !== 'DONE'),
@@ -554,23 +564,6 @@ export const RetroPlanningCalendar: React.FC = () => {
     );
   };
 
-  const handleLoadAsterixTemplate = async () => {
-    if (
-      events.length > 0 &&
-      !window.confirm(
-        `Recharger l'intégralité du Rétro-Planning officiel ${ASTERIX_RETRO_PLANNING_VERSION} (${ASTERIX_RETRO_PLANNING_V1.length} jalons + 2 alertes) ?`
-      )
-    ) {
-      return;
-    }
-    await persistEvents(
-      ASTERIX_RETRO_PLANNING_V1,
-      `Rétro-Planning ${ASTERIX_RETRO_PLANNING_VERSION} rechargé !`
-    );
-    setCurrentMonth({ year: 2027, month: 0 });
-    setSelectedDay('2027-01-04');
-  };
-
   const handleImportPdf = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -751,18 +744,6 @@ export const RetroPlanningCalendar: React.FC = () => {
             <span>Importer PDF</span>
           </button>
 
-          {isAsterixProject && (
-            <button
-              onClick={handleLoadAsterixTemplate}
-              disabled={saving}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-cinema-900 hover:bg-cinema-700 text-slate-300 border border-cinema-700 transition-colors"
-              title="Recharger le Rétro-Planning #01 complet"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">#01 Complet</span>
-            </button>
-          )}
-
           <button
             onClick={() => openCreateModal()}
             className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white shadow-lg shadow-amber-500/20 transition-colors"
@@ -893,12 +874,12 @@ export const RetroPlanningCalendar: React.FC = () => {
           </div>
         </div>
 
-        {/* Category Pills (Official Legend) */}
+        {/* Category Pills (Multi-select cumulable) */}
         <div className="flex flex-wrap items-center gap-1.5">
           <button
-            onClick={() => setCategoryFilter('ALL')}
+            onClick={() => setSelectedCategories([])}
             className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors ${
-              categoryFilter === 'ALL'
+              selectedCategories.length === 0
                 ? 'bg-white text-cinema-900 border-white'
                 : 'bg-cinema-900 text-slate-300 border-cinema-700 hover:border-slate-500'
             }`}
@@ -907,66 +888,83 @@ export const RetroPlanningCalendar: React.FC = () => {
           </button>
           {(Object.keys(CATEGORY_META) as RetroPlanningCategory[]).map((cat) => {
             const count = scopedEvents.filter((e) => e.category === cat).length;
-            if (count === 0 && categoryFilter !== cat) return null;
+            const active = selectedCategories.includes(cat);
+            if (count === 0 && !active) return null;
             const meta = CATEGORY_META[cat];
-            const active = categoryFilter === cat;
             return (
               <button
                 key={cat}
-                onClick={() => setCategoryFilter(cat)}
+                onClick={() => toggleCategoryFilter(cat)}
+                title={active ? 'Retirer ce filtre' : 'Cumuler ce filtre'}
                 className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
                   active
-                    ? `${meta.pill} ring-1 ring-white/40`
+                    ? `${meta.pill} ring-1 ring-white/50`
                     : 'bg-cinema-900 text-slate-300 border-cinema-700 hover:border-slate-500'
                 }`}
               >
-                <span className={`w-2 h-2 rounded-full ${meta.dot}`} />
+                {active ? (
+                  <Check className="h-3 w-3 shrink-0" />
+                ) : (
+                  <span className={`w-2 h-2 rounded-full ${meta.dot}`} />
+                )}
                 {meta.label} ({count})
               </button>
             );
           })}
           {scopedEvents.some((e) => Boolean(e.alertNote)) && (
             <button
-              onClick={() => setCategoryFilter('ALERTS')}
+              onClick={() => toggleCategoryFilter('ALERTS')}
+              title={selectedCategories.includes('ALERTS') ? 'Retirer ce filtre' : 'Cumuler les alertes'}
               className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
-                categoryFilter === 'ALERTS'
+                selectedCategories.includes('ALERTS')
                   ? 'bg-red-500/20 text-red-200 border-red-500/50 ring-1 ring-red-400/50'
                   : 'bg-cinema-900 text-red-300 border-red-500/30 hover:border-red-400'
               }`}
             >
-              <AlertTriangle className="h-3 w-3" />
+              {selectedCategories.includes('ALERTS') ? (
+                <Check className="h-3 w-3 shrink-0" />
+              ) : (
+                <AlertTriangle className="h-3 w-3" />
+              )}
               Alertes ({scopedEvents.filter((e) => Boolean(e.alertNote)).length})
             </button>
           )}
         </div>
       </div>
 
+      {/* Active Filter Warning Banner (visible in both Calendar and List views) */}
+      {(selectedCategories.length > 0 || scopePreset !== 'ALL' || searchQuery.trim() !== '') && (
+        <div className="bg-amber-500/15 border border-amber-500/40 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-amber-200 font-semibold">
+            {selectedCategories.length > 1 ? 'Filtres actifs' : 'Filtre actif'} :{' '}
+            <strong className="text-white">{filteredEvents.length}</strong> / {events.length} événements affichés
+            {selectedCategories.length > 0 && (
+              <span>
+                {' '}
+                (
+                {selectedCategories
+                  .map((c) => (c === 'ALERTS' ? 'Alertes' : CATEGORY_META[c].label))
+                  .join(' + ')}
+                )
+              </span>
+            )}
+          </span>
+          <button
+            onClick={() => {
+              setSelectedCategories([]);
+              setScopePreset('ALL');
+              setSearchQuery('');
+            }}
+            className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-cinema-950 font-extrabold transition-colors"
+          >
+            Tout afficher ({events.length})
+          </button>
+        </div>
+      )}
+
       {/* CALENDAR VIEW */}
       {viewMode === 'CALENDAR' && (
         <div className="space-y-4">
-          {/* Active Filter Warning Banner (so users on mobile never wonder why events are hidden!) */}
-          {(categoryFilter !== 'ALL' || scopePreset !== 'ALL' || searchQuery.trim() !== '') && (
-            <div className="bg-amber-500/15 border border-amber-500/40 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="text-amber-200 font-semibold">
-                Filtre actif : <strong className="text-white">{filteredEvents.length}</strong> / {events.length} événements affichés
-                {categoryFilter !== 'ALL' && (
-                  <span>
-                    {' '}({categoryFilter === 'ALERTS' ? 'Alertes' : CATEGORY_META[categoryFilter].label})
-                  </span>
-                )}
-              </span>
-              <button
-                onClick={() => {
-                  setCategoryFilter('ALL');
-                  setScopePreset('ALL');
-                  setSearchQuery('');
-                }}
-                className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-cinema-950 font-extrabold transition-colors"
-              >
-                Tout afficher ({events.length})
-              </button>
-            </div>
-          )}
 
           {/* Month Controls & Quick Jump Pills */}
           <div className="bg-cinema-800 rounded-xl p-3.5 sm:p-4 border border-cinema-700 flex flex-col md:flex-row md:items-center justify-between gap-3">
