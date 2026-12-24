@@ -3,6 +3,7 @@ import { CalendarPlus, Clock, ExternalLink, KeyRound, MapPin, X } from 'lucide-r
 import toast from 'react-hot-toast';
 import { useProject } from '../context/ProjectContext';
 import { useLogistics } from '../context/LogisticsContext';
+import { toLocalDateStr } from '../utils/dateUtils';
 import {
     buildCustomGoogleEventTemplateUrl,
     getGoogleClientId,
@@ -28,7 +29,7 @@ export const QuickGoogleEventModal: React.FC<QuickGoogleEventModalProps> = ({ is
     const { project } = useProject();
     const { addCustomGoogleCalendarEvent, gcalCalendarId, gcalSyncing } = useLogistics();
 
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = toLocalDateStr();
 
     const [title, setTitle] = useState('');
     const [date, setDate] = useState(todayStr);

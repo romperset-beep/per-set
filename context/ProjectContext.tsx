@@ -24,6 +24,7 @@ import {
 } from '../types';
 import { TRANSLATIONS } from './translations';
 import { db } from '../services/firebase';
+import { stripUndefinedDeep } from '../utils/dateUtils';
 // auth import removed
 import {
   collection,
@@ -297,53 +298,10 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
     }
   }, [project.id, lastVisible, hasMoreItems]);
 
-  // Initial Load Listener (First batch + Realtime updates for visible items)
+  // Initial Load Listener removed here (full realtime sync handled below in single listener)
   useEffect(() => {
-    const projectId = project.id;
-    if (!projectId || projectId === 'default-project') return;
-
-    setHasMoreItems(true);
+    setHasMoreItems(false);
     setLastVisible(null);
-
-    // Listener on first batch for realtime updates
-    const itemsRef = collection(db, 'projects', projectId, 'items');
-    const q = query(itemsRef, orderBy('name'), limit(ITEMS_PER_PAGE));
-
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const newItems: ConsumableItem[] = [];
-      snapshot.forEach(doc => {
-        newItems.push({ id: doc.id, ...doc.data() } as ConsumableItem);
-      });
-
-      if (!snapshot.empty) {
-        setLastVisible(snapshot.docs[snapshot.docs.length - 1]);
-      }
-
-      setProject(prev => {
-        // CRITICAL FIX: Prevent race condition if user left project
-        if (prev.id !== projectId) return prev;
-
-        // This listener only handles the FIRST PAGE updates. 
-        // For proper realtime pagination, complex logic is needed.
-        // For MVP: We replace current items with first page, user needs to 'load more' to see rest.
-        // OR we only listen to changes?
-
-        // Simplified approach: Listener updates efficiently, pagination appends.
-        // But realtime updates on appended items won't be caught by THIS listener.
-        // Recommendation: For large lists in realtime apps, maybe drop realtime for 'Load More' lists
-        // or listen to ALL (expensive) or use specialized libraries.
-
-        // Current: Realtime for top 50. Static for rest until reload?
-        // Safety: Let's keep existing logic for now but add limit().
-        // Wait, previous logic downloaded EVERYTHING.
-
-        return { ...prev, items: newItems };
-      });
-    }, (err) => {
-      console.error("[ProjectSync] Items Sync Error:", err);
-    });
-
-    return () => unsubscribe();
   }, [project.id]);
 
   const updateProjectDetails = async (updates: Partial<Project>) => {
@@ -352,7 +310,8 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
       if (!projectId || projectId === 'default-project') return;
 
       // EXCLUDE types 'items' to prevent overwriting subcollection with potentially stale array
-      const { items, ...safeUpdates } = updates;
+      const { items, ...rawUpdates } = updates;
+      const safeUpdates = stripUndefinedDeep(rawUpdates);
 
       const projectRef = doc(db, 'projects', projectId);
       // Optimistic update
@@ -1115,37 +1074,7 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
   };
 
 
-  // 2. Sync Social Posts
-  useEffect(() => {
-    const projectId = project.id;
-    console.log(`[SocialWall] Init listener for project: ${projectId}`);
-
-    if (!projectId || projectId === 'default-project') return;
-
-    const postsRef = collection(db, 'projects', projectId, 'socialPosts');
-    const q = query(postsRef, orderBy('date', 'desc'), limit(50));
-
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      console.log(`[SocialWall] Snapshot received. Docs: ${snapshot.size}`);
-      const posts: SocialPost[] = [];
-      snapshot.forEach((doc) => {
-        // Convert Firestore Timestamp to Date
-        const data = doc.data();
-        posts.push({
-          id: doc.id,
-          ...data,
-          date: data.date?.toDate ? data.date.toDate() : new Date(data.date)
-        } as SocialPost);
-      });
-      // setSocialPosts(posts); // REMOVED
-      console.log('Social posts synced (handled by SocialContext)');
-    }, (err) => {
-      console.error("[SocialWall] Listener Error:", err);
-      setError(`Social Wall Sync Error: ${err instanceof Error ? err.message : String(err)}`);
-    });
-
-    return () => unsubscribe();
-  }, [project.id]);
+  // Social posts are synced exclusively in SocialContext (dead duplicate listener removed)
 
   // ------------------------------------------------------------------
   // 5. SYNC SUBCOLLECTIONS (Renforts)
@@ -1345,10 +1274,8 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
 
     // Use ID as doc ID to prevent duplicates/ensure idempotency
     const docRef = doc(db, 'projects', projectId, 'reinforcements', reinforcement.id);
-    // Sanitize undefined values (Firestore rejects undefined)
-    const sanitized = Object.fromEntries(
-      Object.entries(reinforcement).filter(([_, v]) => v !== undefined)
-    );
+    // Recursively sanitize undefined values (Firestore rejects undefined at any depth)
+    const sanitized = stripUndefinedDeep(reinforcement);
     await setDoc(docRef, sanitized, { merge: true });
 
     // Notification
@@ -1365,10 +1292,8 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
     const projectId = project.id;
     if (!projectId) return;
     const docRef = doc(db, 'projects', projectId, 'reinforcements', reinforcement.id);
-    // Sanitize undefined values (Firestore rejects undefined)
-    const sanitized = Object.fromEntries(
-      Object.entries(reinforcement).filter(([_, v]) => v !== undefined)
-    );
+    // Recursively sanitize undefined values (Firestore rejects undefined at any depth)
+    const sanitized = stripUndefinedDeep(reinforcement) as Record<string, any>;
     await updateDoc(docRef, sanitized);
   };
 
@@ -1380,12 +1305,13 @@ export const ProjectProvider: React.FC<{ children: ReactNode }> = ({ children })
 
 
 
-  const unreadCount = project.items.filter(i =>
-    !i.purchased &&
-    (
-      ((currentDept === 'PRODUCTION' || currentDept === 'Régie' || currentDept === 'REGIE') ? true : i.department === currentDept)
-    )
-  ).length;
+  const unreadCount = project.items.filter(i => {
+    if (i.purchased || i.isBought) return false;
+    const isProd = currentDept === 'PRODUCTION';
+    const isRegie = currentDept === 'Régie' || currentDept === 'REGIE';
+    if (isRegie && project.settings?.requireOrderValidation && !i.isValidated) return false;
+    return (isProd || isRegie) ? true : i.department === currentDept;
+  }).length;
 
   const itemsToReceiveCount = project.items.filter(i =>
     i.isBought && i.department === currentDept

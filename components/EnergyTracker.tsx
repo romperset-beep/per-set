@@ -8,11 +8,12 @@ import { compressImage, applyScanEffect } from '../utils/imageUtils';
 import { storage } from '../services/firebase';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { ExpenseReport, ExpenseStatus } from '../types';
+import { toLocalDateStr } from '../utils/dateUtils';
 
 export const EnergyTracker: React.FC = () => {
     const { project, updateProjectDetails, user } = useProject();
     const { addExpenseReport } = useExpenses();
-    const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split('T')[0]);
+    const [selectedDate, setSelectedDate] = useState<string>(toLocalDateStr());
 
     // Form State
     const [generatorHours, setGeneratorHours] = useState('');

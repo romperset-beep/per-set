@@ -8,7 +8,7 @@ import { generateExpenseReportPDF, generateSummaryPDF } from '../services/pdfSer
 import { AlertBadge } from './AlertBadge';
 
 export const ExpenseReports: React.FC = () => {
-    const { user } = useProject();
+    const { user, currentDept } = useProject();
     const { expenseReports, updateExpenseReportStatus, deleteExpenseReport } = useExpenses();
     const [viewMode, setViewMode] = useState<'PERSONAL' | 'TEAM'>('PERSONAL');
     const [isExpenseModalOpen, setIsExpenseModalOpen] = useState(false);
@@ -18,7 +18,7 @@ export const ExpenseReports: React.FC = () => {
     const [expandedDepts, setExpandedDepts] = useState<Record<string, boolean>>({});
     const [expandedUsers, setExpandedUsers] = useState<Record<string, boolean>>({});
 
-    const isAdmin = user?.department === 'PRODUCTION';
+    const isAdmin = currentDept === 'PRODUCTION';
 
     // Toggle Helpers
     const toggleDept = (dept: string) => setExpandedDepts(prev => ({ ...prev, [dept]: !prev[dept] }));

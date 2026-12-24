@@ -18,6 +18,7 @@ import {
     hasEnvGoogleClientId,
     setStoredGoogleClientId
 } from '../services/googleCalendarService';
+import { toLocalDateStr, parseLocalDate, getRelativeWeekNumber } from '../utils/dateUtils';
 
 export const LogisticsWidget: React.FC = () => {
     const { project, updateProjectDetails, user, currentDept, setCurrentDept } = useProject();
@@ -302,7 +303,7 @@ export const LogisticsWidget: React.FC = () => {
             status: 'APPROVED' as const
         };
         await addLogisticsRequest(updatedReq);
-        const dateDisplay = new Date(updatedReq.date).toLocaleDateString('fr-FR', { weekday: 'short', day: '2-digit', month: 'short' });
+        const dateDisplay = parseLocalDate(updatedReq.date).toLocaleDateString('fr-FR', { weekday: 'short', day: '2-digit', month: 'short' });
         const typeLabel = req.type === 'pickup' ? 'Enlèvement' : req.type === 'dropoff' ? 'Retour' : req.type === 'usage' ? 'Utilisation' : req.type;
         await addNotification(
             `✅ Transport validé par ${req.department} : ${typeLabel} "${req.description}" déplacé au ${dateDisplay}`,
@@ -349,83 +350,61 @@ export const LogisticsWidget: React.FC = () => {
 
     const navThrottleRef = React.useRef<number>(0);
 
-    // Helper: Get Week Info (Relative to Shooting Start or ISO)
+    // Helper: Get Week Info (Relative to Shooting Start — skips Week 0 consistently with Rétro-Planning & Renforts)
     const getWeekInfo = (d: Date) => {
-        // 1. Try Relative to Shooting Start
-        if (project.shootingStartDate) {
-            const start = new Date(project.shootingStartDate);
-            const target = new Date(d);
-            target.setHours(0, 0, 0, 0);
+        const targetLocal = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+        const targetIso = toLocalDateStr(targetLocal);
+        const relWeek = getRelativeWeekNumber(targetIso, project.shootingStartDate);
 
-            // Align start to the Monday of the shooting week to ensure standard weeks (Mon-Sun)
-            // standard ISO Monday alignment
-            const day = start.getDay();
-            const diff = start.getDate() - day + (day === 0 ? -6 : 1);
-            const alignedStart = new Date(start);
-            alignedStart.setDate(diff);
-            alignedStart.setHours(0, 0, 0, 0);
+        // Compute Monday-Sunday of targetLocal
+        const dow = targetLocal.getDay();
+        const monday = new Date(targetLocal);
+        monday.setDate(targetLocal.getDate() - (dow === 0 ? 6 : dow - 1));
+        const sunday = new Date(monday);
+        sunday.setDate(monday.getDate() + 6);
+        const rangeLabel = `${monday.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })} - ${sunday.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })}`;
 
-            // Use UTC for day difference calculation to avoid DST issues (23h/25h days)
-            const startUTC = Date.UTC(alignedStart.getFullYear(), alignedStart.getMonth(), alignedStart.getDate());
-            const targetUTC = Date.UTC(target.getFullYear(), target.getMonth(), target.getDate());
-
-            const diffTime = targetUTC - startUTC;
-            const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24));
-
-            // Ensure we don't have negative weeks if something is before the very first Monday (e.g. prep)
-            // But usually week 1 is the week of shooting start.
-            const weekNum = Math.floor(diffDays / 7) + 1;
-
-            const weekStart = new Date(alignedStart);
-            weekStart.setDate(alignedStart.getDate() + (weekNum - 1) * 7);
-            const weekEnd = new Date(weekStart);
-            weekEnd.setDate(weekStart.getDate() + 6);
-
+        if (relWeek !== null) {
             return {
-                week: weekNum,
-                label: `Semaine ${weekNum} (${weekStart.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })} - ${weekEnd.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })})`,
-                key: `S${weekNum}`
+                week: relWeek,
+                sortTime: monday.getTime(),
+                label: `Semaine ${relWeek} (${rangeLabel})`,
+                key: `S${relWeek}`
             };
         }
 
         // 2. Fallback to ISO Week
-        d = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
-        d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
-        const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
-        const weekNo = Math.ceil((((d.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
-
-        // Calculate ISO Week dates
-        const simple = new Date(Date.UTC(d.getUTCFullYear(), 0, 1 + (weekNo - 1) * 7));
-        const dow = simple.getUTCDay();
-        const monday = simple;
-        if (dow <= 4) monday.setUTCDate(simple.getUTCDate() - simple.getUTCDay() + 1);
-        else monday.setUTCDate(simple.getUTCDate() + 8 - simple.getUTCDay());
-        const sunday = new Date(monday);
-        sunday.setUTCDate(monday.getUTCDate() + 6);
+        const utc = new Date(Date.UTC(targetLocal.getFullYear(), targetLocal.getMonth(), targetLocal.getDate()));
+        utc.setUTCDate(utc.getUTCDate() + 4 - (utc.getUTCDay() || 7));
+        const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
+        const weekNo = Math.ceil((((utc.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
 
         return {
             week: weekNo,
-            label: `Semaine ${weekNo} (${monday.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })} - ${sunday.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })})`,
-            key: `${d.getUTCFullYear()}-${weekNo}`
+            sortTime: monday.getTime(),
+            label: `Semaine ${weekNo} (${rangeLabel})`,
+            key: `${utc.getUTCFullYear()}-${weekNo}`
         };
     };
 
     const groupedByWeek = useMemo(() => {
-        const groups: Record<string, { label: string, count: number, days: string[] }> = {};
+        const groups: Record<string, { label: string, count: number, days: string[], sortTime: number }> = {};
         const visibleLogistics = (logistics || []).filter(r =>
-            isProdOrRegie ? true : r.department === user?.department
+            r.status !== 'CANCELLED' &&
+            (isProdOrRegie ? true : r.department === user?.department)
         );
         if (visibleLogistics.length === 0) return {};
 
         visibleLogistics.forEach(r => {
-            const d = new Date(r.date);
-            const { key, label } = getWeekInfo(d);
+            const d = parseLocalDate(r.date);
+            const { key, label, sortTime } = getWeekInfo(d);
 
             if (!groups[key]) {
                 groups[key] = {
                     label,
                     count: 0,
-                    days: []
+                    days: [],
+                    sortTime
                 };
             }
             groups[key].count += 1;
@@ -828,10 +807,10 @@ export const LogisticsWidget: React.FC = () => {
         if (newType === 'roundtrip') {
             // 1. PICKUP (Date Aller choisie ou J-1 par défaut) - Amber
             const pickupDateStr = addingToDate || (() => {
-                const d = new Date(refDate);
+                const d = parseLocalDate(refDateStr);
                 d.setDate(d.getDate() - 1);
                 if (d.getDay() === 0) d.setDate(d.getDate() - 1); // Sunday -> Saturday
-                return d.toISOString().split('T')[0];
+                return toLocalDateStr(d);
             })();
 
             const pickupReq: LogisticsRequest = {
@@ -856,13 +835,13 @@ export const LogisticsWidget: React.FC = () => {
             newRequests.push(pickupReq);
 
             // 2. RETURN DATE (Date de fin / Dropoff) - computed first so we can fill ALL intermediate Usage days
-            const dropoffDate = returnDate ? new Date(returnDate) : (() => {
-                const d2 = new Date(refDate);
+            const dropoffDate = returnDate ? parseLocalDate(returnDate) : (() => {
+                const d2 = parseLocalDate(refDateStr);
                 d2.setDate(d2.getDate() + 1);
                 if (d2.getDay() === 0) d2.setDate(d2.getDate() + 1); // Sunday -> Monday
                 return d2;
             })();
-            const dropoffDateStr = dropoffDate.toISOString().split('T')[0];
+            const dropoffDateStr = toLocalDateStr(dropoffDate);
 
             // 3. USAGE (Tous les jours entre Enlèvement et Retour) - Emerald/Green
             const usageDates = getIntermediateUsageDates(pickupDateStr, dropoffDateStr, refDateStr);
@@ -998,7 +977,7 @@ export const LogisticsWidget: React.FC = () => {
         setIsDragging(false);
 
         // Block drops on Sunday
-        const targetDay = new Date(targetDateStr).getDay();
+        const targetDay = parseLocalDate(targetDateStr).getDay();
         if (targetDay === 0) {
             await showConfirm('Impossible de déplacer un transport sur un dimanche.');
             return;
@@ -1017,10 +996,14 @@ export const LogisticsWidget: React.FC = () => {
 
             if (!reqToMove) return;
 
-            // Calculate day offset between source and target
-            const sourceDateObj = new Date(sourceDate);
-            const targetDateObj = new Date(targetDateStr);
-            const daysDiff = Math.round((targetDateObj.getTime() - sourceDateObj.getTime()) / (1000 * 60 * 60 * 24));
+            // Calculate day offset between source and target (local midnight safe)
+            const sourceDateObj = parseLocalDate(sourceDate);
+            const targetDateObj = parseLocalDate(targetDateStr);
+            const daysDiff = Math.round(
+                (Date.UTC(targetDateObj.getFullYear(), targetDateObj.getMonth(), targetDateObj.getDate()) -
+                    Date.UTC(sourceDateObj.getFullYear(), sourceDateObj.getMonth(), sourceDateObj.getDate())) /
+                (1000 * 60 * 60 * 24)
+            );
 
             // Check if linked to Sequence or Location
             // Only the USAGE item (shooting day) triggers unlinking — pickup/dropoff can move freely
@@ -1040,9 +1023,8 @@ export const LogisticsWidget: React.FC = () => {
                 shouldUnlink = true;
             }
 
-            // Find sibling items (same roundtrip group)
-            // IDs follow pattern: log_TIMESTAMP_pickup, log_TIMESTAMP_usage, log_TIMESTAMP_dropoff
-            const idParts = requestId.match(/^(log_\d+)_(pickup|usage|dropoff|pickup_set|dropoff_set)$/);
+            // Find sibling items (same roundtrip group, including multi-day usage_YYYY-MM-DD)
+            const idParts = requestId.match(/^(log_\d+)_(pickup|usage|dropoff|pickup_set|dropoff_set)(?:_\d{4}-\d{2}-\d{2})?$/);
             const baseId = idParts ? idParts[1] : null;
 
             const siblings = baseId
@@ -1056,12 +1038,12 @@ export const LogisticsWidget: React.FC = () => {
 
                 if (cascadeConfirmed) {
                     for (const sibling of siblings) {
-                        const sibDate = new Date(sibling.date);
+                        const sibDate = parseLocalDate(sibling.date);
                         sibDate.setDate(sibDate.getDate() + daysDiff);
                         // Skip Sunday → shift to Monday (forward) or Saturday (backward)
                         skipSunday(sibDate, daysDiff);
 
-                        let updatedSibling = { ...sibling, date: sibDate.toISOString().split('T')[0] };
+                        let updatedSibling = { ...sibling, date: toLocalDateStr(sibDate) };
                         if (shouldUnlink) {
                             updatedSibling = {
                                 ...updatedSibling,
@@ -1719,7 +1701,9 @@ export const LogisticsWidget: React.FC = () => {
 
     // 1. GLOBAL OVERVIEW (Accessible to all, filtered by dept)
     if (viewMode === 'OVERVIEW') {
-        const sortedWeeks = Object.keys(groupedByWeek).sort();
+        const sortedWeeks = Object.keys(groupedByWeek).sort(
+            (a, b) => groupedByWeek[a].sortTime - groupedByWeek[b].sortTime
+        );
 
         return (
             <div className="space-y-6 max-w-7xl mx-auto p-4 md:p-8">
@@ -1754,7 +1738,7 @@ export const LogisticsWidget: React.FC = () => {
                         {renderGoogleAgendaButton(false)}
                         <button
                             onClick={() => {
-                                const today = new Date().toISOString().split('T')[0];
+                                const today = toLocalDateStr();
                                 setAddingToDate(today);
                                 setTargetDate(today);
                                 setCreationMode('DATE');
@@ -1785,7 +1769,7 @@ export const LogisticsWidget: React.FC = () => {
                                         </div>
                                         <div className="flex items-center gap-4">
                                             <div className="p-2 bg-cinema-700 rounded-lg text-amber-500 font-bold">
-                                                {groupedByWeek[weekKey].count} <span className="text-xs font-normal text-slate-400">demandes</span>
+                                                {groupedByWeek[weekKey].count} <span className="text-xs font-normal text-slate-400">demande{groupedByWeek[weekKey].count > 1 ? 's' : ''}</span>
                                             </div>
                                             <div className="text-left">
                                                 <div className="font-bold text-white">{groupedByWeek[weekKey].label}</div>
@@ -1811,7 +1795,7 @@ export const LogisticsWidget: React.FC = () => {
                                             return (
                                                 <div key={dateStr} className="space-y-2">
                                                     <div className="text-xs font-bold text-slate-400 uppercase mt-2 border-b border-cinema-700 pb-1">
-                                                        {new Date(dateStr).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}
+                                                        {parseLocalDate(dateStr).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}
                                                     </div>
                                                     {dayRequests.map(req => (
                                                         <div
@@ -1840,7 +1824,7 @@ export const LogisticsWidget: React.FC = () => {
                                                                     </span>
 
                                                                     {/* SATURDAY WARNING BADGE */}
-                                                                    {(new Date(dateStr).getDay() === 6 && (req.type === 'pickup' || req.type === 'dropoff')) && (
+                                                                    {(parseLocalDate(dateStr).getDay() === 6 && (req.type === 'pickup' || req.type === 'dropoff')) && (
                                                                         <div className="flex items-center gap-1.5 text-amber-500 bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20 shrink-0">
                                                                             <AlertTriangle className="h-3 w-3" />
                                                                             <span className="text-[10px] font-bold uppercase hidden md:inline">Samedi</span>
@@ -1949,9 +1933,16 @@ export const LogisticsWidget: React.FC = () => {
                     <div>
                         <h2 className="text-2xl font-bold text-white flex flex-wrap items-center gap-2">
                             <span>Aller-Retour Matériel</span>
-                            <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-cinema-900 border border-cinema-700 text-slate-300">
-                                {activeViewRequests.length} transport{activeViewRequests.length > 1 ? 's' : ''}
-                            </span>
+                            {(() => {
+                                const realTransportCount = activeViewRequests.filter(
+                                    (r) => r.type !== 'usage' && r.status !== 'CANCELLED'
+                                ).length;
+                                return (
+                                    <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-cinema-900 border border-cinema-700 text-slate-300">
+                                        {realTransportCount} transport{realTransportCount > 1 ? 's' : ''}
+                                    </span>
+                                );
+                            })()}
                         </h2>
                         <p className="text-sm text-slate-400 mt-0.5">
                             {showAllDeptsInCalendar ? "Tous les départements — Calendrier mensuel" : `${activeCalendarDept} — Demandes de transport`}

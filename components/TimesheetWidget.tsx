@@ -7,12 +7,13 @@ import { doc, getDoc, collection, query, where, getDocs, updateDoc } from 'fireb
 import { Clock, Calendar, Save, Trash2, StopCircle, PlayCircle, Utensils, Users, ChevronRight, ChevronDown, ArrowLeft, Download, Loader2, Coins, Truck, MapPin, X } from 'lucide-react';
 import { calculateUSPAGross, calculateEstimatedSalary, getAvailableJobs, calculateShiftDetails, TimeEntry, isFrenchPublicHoliday, calculateMileageIndemnity } from '../utils/payrollUtils';
 import { getJobByTitle, USPA_JOBS } from '../data/uspaRates';
+import { toLocalDateStr } from '../utils/dateUtils';
 
 export const TimesheetWidget: React.FC = () => {
     const { project, updateProjectDetails, user, callSheets, userProfiles } = useProject();
 
     // Form State
-    const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+    const [date, setDate] = useState(toLocalDateStr());
     const [callTime, setCallTime] = useState('');
     const [mealTime, setMealTime] = useState('');
     const [endTime, setEndTime] = useState('');

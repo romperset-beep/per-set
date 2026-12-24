@@ -122,8 +122,10 @@ const Sidebar: React.FC<SidebarProps> = ({ activeTab, setActiveTab, isOpen, onCl
       return false;
     }
 
-    // 1. Admin restricted (Top priority)
-    if (item.id === 'admin') return user?.email === 'romperset@gmail.com';
+    // 1. Admin restricted (Top priority: admin & global-stats reserved to super-admin)
+    if (item.id === 'admin' || item.id === 'global-stats') {
+      return user?.email === 'romperset@gmail.com';
+    }
 
     // 1.5 Mobile restrictions
     // "revente inter-production, economie Circulaire , rapport rse +"

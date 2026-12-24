@@ -2070,7 +2070,7 @@ export const RenfortsWidget: React.FC = () => {
                     </div>
                     <div>
                         <h2 className="text-2xl font-bold text-white">Renforts Global</h2>
-                        <p className="text-slate-400">Vue d'overview par Semaine et Département</p>
+                        <p className="text-slate-400">Vue globale par Semaine et Département</p>
                     </div>
 
                     <div className="w-full md:w-auto md:ml-auto mt-4 md:mt-0 flex flex-wrap gap-2.5 sm:gap-3">

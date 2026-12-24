@@ -78,15 +78,16 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({ onClose, onNavigate 
 
         // Search in social posts
         socialPosts?.forEach(post => {
+            const authorLabel = post.authorName || post.authorId || 'Membre';
             if (
                 post.content.toLowerCase().includes(lowerQuery) ||
-                post.authorId?.toLowerCase().includes(lowerQuery)
+                authorLabel.toLowerCase().includes(lowerQuery)
             ) {
                 searchResults.push({
                     id: post.id,
                     type: 'post',
                     title: post.content.substring(0, 60) + (post.content.length > 60 ? '...' : ''),
-                    subtitle: `Par ${post.authorId}`,
+                    subtitle: `Par ${authorLabel}`,
                     icon: <MessageSquare size={18} className="text-pink-400" />,
                     onClick: () => {
                         onNavigate('social');

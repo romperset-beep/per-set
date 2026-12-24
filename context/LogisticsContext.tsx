@@ -336,6 +336,7 @@ export const LogisticsProvider: React.FC<{ children: ReactNode }> = ({ children 
         const projectId = project.id;
         if (!projectId) return;
 
+        const isExisting = Boolean(request.id && logistics.some(l => l.id === request.id));
         const id = request.id || `logistics_${Date.now()}`;
         const docRef = doc(db, 'projects', projectId, 'logistics', id);
 
@@ -345,11 +346,14 @@ export const LogisticsProvider: React.FC<{ children: ReactNode }> = ({ children 
 
         await setDoc(docRef, sanitizedRequest);
 
-        addNotification(
-            `Demande transport (${request.type}) pour ${request.department}`,
-            'INFO',
-            'PRODUCTION'
-        );
+        // Only notify PRODUCTION on genuinely new transport requests (not edits, drag-and-drop, or usage backfill)
+        if (!isExisting && request.type !== 'usage') {
+            addNotification(
+                `Demande transport (${request.type}) pour ${request.department}`,
+                'INFO',
+                'PRODUCTION'
+            );
+        }
     };
 
     const deleteLogisticsRequest = async (requestId: string) => {

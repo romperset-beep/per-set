@@ -354,7 +354,9 @@ export const RetroPlanningCalendar: React.FC = () => {
       selectedCategories.filter((c): c is RetroPlanningCategory => c !== 'ALERTS')
     );
     return scopedEvents.filter(
-      (e) => selectedCats.has(e.category) || (includeAlerts && Boolean(e.alertNote))
+      (e) =>
+        selectedCats.has(e.category) ||
+        (includeAlerts && Boolean(e.alertNote) && !e.alertResolved && e.status !== 'DONE')
     );
   }, [scopedEvents, selectedCategories]);
 
@@ -944,7 +946,7 @@ export const RetroPlanningCalendar: React.FC = () => {
               </button>
             );
           })}
-          {scopedEvents.some((e) => Boolean(e.alertNote)) && (
+          {scopedEvents.some((e) => Boolean(e.alertNote) && !e.alertResolved && e.status !== 'DONE') && (
             <button
               onClick={() => toggleCategoryFilter('ALERTS')}
               title={selectedCategories.includes('ALERTS') ? 'Retirer ce filtre' : 'Cumuler les alertes'}
@@ -959,7 +961,7 @@ export const RetroPlanningCalendar: React.FC = () => {
               ) : (
                 <AlertTriangle className="h-3 w-3" />
               )}
-              Alertes ({scopedEvents.filter((e) => Boolean(e.alertNote)).length})
+              Alertes ({scopedEvents.filter((e) => Boolean(e.alertNote) && !e.alertResolved && e.status !== 'DONE').length})
             </button>
           )}
         </div>

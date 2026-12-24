@@ -4,6 +4,7 @@ import { collection, doc, query, orderBy, onSnapshot, addDoc, updateDoc, deleteD
 import { OfflineMember, User } from '../types';
 import { useProject } from './ProjectContext';
 import { useNotification } from './NotificationContext';
+import { stripUndefinedDeep } from '../utils/dateUtils';
 
 interface TeamContextType {
     offlineMembers: OfflineMember[];
@@ -89,10 +90,10 @@ export const TeamProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         const projectId = project.id;
         if (!projectId || projectId === 'default-project') return;
 
-        await addDoc(collection(db, 'projects', projectId, 'offlineMembers'), {
+        await addDoc(collection(db, 'projects', projectId, 'offlineMembers'), stripUndefinedDeep({
             ...member,
             createdAt: new Date().toISOString()
-        });
+        }));
         addNotification(`${member.firstName} ajouté (Hors Ligne)`, "SUCCESS");
     };
 
@@ -100,7 +101,7 @@ export const TeamProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         const projectId = project.id;
         if (!projectId || projectId === 'default-project') return;
 
-        await updateDoc(doc(db, 'projects', projectId, 'offlineMembers', id), updates);
+        await updateDoc(doc(db, 'projects', projectId, 'offlineMembers', id), stripUndefinedDeep(updates));
         addNotification("Fiche membre mise à jour", "SUCCESS");
     };
 

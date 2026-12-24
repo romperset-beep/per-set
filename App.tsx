@@ -14,6 +14,7 @@ import { FallbackErrorBoundary } from './components/FallbackErrorBoundary';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { usePushNotifications } from './hooks/usePushNotifications';
 import { useAlertCounts } from './hooks/useAlertCounts';
+import { parseLocalDate } from './utils/dateUtils';
 import { AlertBadge } from './components/AlertBadge';
 import { LoadingFallback } from './components/LoadingFallback';
 import { Bell, LogOut, User as UserIcon, Menu, Calendar, CalendarPlus, X, Check, Trash2, Settings, BellOff, CheckCircle, Loader2 } from 'lucide-react';
@@ -179,10 +180,11 @@ const AppContent: React.FC = () => {
   // Filter notifications for display (Only unread? Or recent? Let's show unread + recent 5)
   // Actually, user wants to see "Red Dot" gone. So show unread first.
   const displayNotifications = React.useMemo(() => {
-    // Filter relevant like ProjectContext does but sorted
+    const activeDept = currentDept || user?.department;
+    // Filter relevant notifications consistently with NotificationContext
     let relevant = notifications.filter(n => {
-      if (user?.department === 'PRODUCTION' || user?.department === 'Régie') return true;
-      return n.targetDept === user?.department || n.targetDept === undefined;
+      if (!activeDept || activeDept === 'PRODUCTION' || activeDept === 'Régie' || activeDept === 'REGIE') return true;
+      return n.targetDept === activeDept || n.targetDept === undefined;
     });
 
     // Apply Filters
@@ -196,7 +198,7 @@ const AppContent: React.FC = () => {
     });
 
     return relevant.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()).slice(0, 20); // Show top 20
-  }, [notifications, user, filters]);
+  }, [notifications, user, currentDept, filters]);
 
   // Grouping Logic
   const groupedNotifications = React.useMemo(() => {
@@ -279,7 +281,7 @@ const AppContent: React.FC = () => {
       msg.includes('achat') ||
       msg.includes('rachat')
     ) {
-      setActiveTab('buyback');
+      setActiveTab('local_marketplace');
 
       // 6. Inventory (New Items)
     } else if (msg.includes('article') || msg.includes('stock') || msg.includes('inventaire')) {
@@ -291,22 +293,28 @@ const AppContent: React.FC = () => {
 
       // 8. Circular Economy / Donations
     } else if (msg.includes('surplus') || msg.includes('don') || msg.includes('recyclage') || msg.includes('réemploi')) {
-      setActiveTab('circular');
+      setActiveTab('donations');
+
+      // 9. Retro-Planning / PDT
+    } else if (msg.includes('rétro') || msg.includes('retro') || msg.includes('jalon')) {
+      setActiveTab('retro-planning');
+
+    } else if (msg.includes('commande')) {
+      setActiveTab('orders');
 
     } else {
-      // Default fallback (Dashboard or stay)
-      // setActiveTab('dashboard'); // Safer default?
-      setActiveTab('renforts'); // Current fallback, maybe change if "unknown"
+      // Safe default fallback
+      setActiveTab('dashboard');
     }
   };
 
-  // We want to mark ALL distinct unread notifications visible (or theoretically visible) as read
+  // Mark ALL unread notifications visible to the current department as read
   const markAllNofiticationsRead = async () => {
-    // We want to mark ALL distinct unread notifications visible (or theoretically visible) as read
-    // Collect IDs of ALL unread notifications for this user, not just the top 10 displayed
+    const activeDept = currentDept || user?.department;
     const allUnread = notifications.filter(n => {
-      // Logic same as display filter? (Usually notifications contains ALL for the user anyway)
-      return !n.read;
+      if (n.read) return false;
+      if (!activeDept || activeDept === 'PRODUCTION' || activeDept === 'Régie' || activeDept === 'REGIE') return true;
+      return n.targetDept === activeDept || n.targetDept === undefined;
     }).map(n => n.id);
 
     if (allUnread.length > 0) {
@@ -497,23 +505,23 @@ const AppContent: React.FC = () => {
             </button>
 
             {/* Beta Badge */}
-            <div className="hidden lg:block shrink-0">
+            <div className="hidden 2xl:block shrink-0">
               <BetaTestBadge />
             </div>
 
-            <div className="flex items-center gap-2 md:gap-4 min-w-0 flex-1">
+            <div className="flex items-center gap-2 md:gap-3 min-w-0 flex-1">
               {/* Project & Production Button */}
               <button
                 onClick={() => (user?.department === 'PRODUCTION' || user?.isAdmin) && setIsConfigModalOpen(true)}
-                className={`flex flex-col items-start px-2 sm:px-3 py-1 sm:py-1.5 rounded-xl border transition-all group min-w-0 max-w-full overflow-hidden ${(user?.department === 'PRODUCTION' || user?.isAdmin) ? 'bg-cinema-800/60 border-cinema-700 hover:bg-cinema-700 hover:border-blue-500/50 cursor-pointer shadow-sm hover:shadow-md' : 'bg-transparent border-transparent cursor-default'}`}
+                className={`flex flex-col items-start px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-xl border transition-all group min-w-[140px] max-w-full overflow-hidden ${(user?.department === 'PRODUCTION' || user?.isAdmin) ? 'bg-cinema-800/60 border-cinema-700 hover:bg-cinema-700 hover:border-blue-500/50 cursor-pointer shadow-sm hover:shadow-md' : 'bg-transparent border-transparent cursor-default'}`}
                 title={(user?.department === 'PRODUCTION' || user?.isAdmin) ? "Configuration du projet" : undefined}
               >
                 <div className="flex items-center gap-1.5 min-w-0 max-w-full">
-                  <h2 className={`text-white font-bold text-sm sm:text-base md:text-lg leading-tight truncate ${(user?.department === 'PRODUCTION' || user?.isAdmin) ? 'group-hover:text-blue-400 transition-colors' : ''}`}>
+                  <h2 className={`text-white font-bold text-sm sm:text-base leading-tight truncate ${(user?.department === 'PRODUCTION' || user?.isAdmin) ? 'group-hover:text-blue-400 transition-colors' : ''}`}>
                     {user.filmTitle}
                   </h2>
                   {project.projectType && (
-                    <span className="hidden xl:inline-block px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-purple-500/20 text-purple-300 border border-purple-500/30 whitespace-nowrap shrink-0">
+                    <span className="hidden 2xl:inline-block px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-purple-500/20 text-purple-300 border border-purple-500/30 whitespace-nowrap shrink-0">
                       {project.projectType}
                     </span>
                   )}
@@ -531,13 +539,13 @@ const AppContent: React.FC = () => {
                 <div className="relative shrink-0">
                   <button
                     onClick={() => user.department === 'PRODUCTION' && setIsEditingDates(true)}
-                    className={`hidden xl:flex items-center gap-2 px-3 py-2 rounded-xl border transition-all text-xs font-medium whitespace-nowrap group ${user.department === 'PRODUCTION' ? 'bg-cinema-800/60 border-cinema-700 text-slate-300 hover:text-blue-400 hover:border-blue-500/50 hover:bg-cinema-700 cursor-pointer shadow-sm hover:shadow-md' : 'bg-transparent border-transparent text-slate-400 cursor-default'}`}
+                    className={`hidden 2xl:flex items-center gap-2 px-3 py-2 rounded-xl border transition-all text-xs font-medium whitespace-nowrap group ${user.department === 'PRODUCTION' ? 'bg-cinema-800/60 border-cinema-700 text-slate-300 hover:text-blue-400 hover:border-blue-500/50 hover:bg-cinema-700 cursor-pointer shadow-sm hover:shadow-md' : 'bg-transparent border-transparent text-slate-400 cursor-default'}`}
                     title={user.department === 'PRODUCTION' ? "Modifier les dates de tournage" : undefined}
                   >
                     <Calendar className={`h-3.5 w-3.5 ${user.department === 'PRODUCTION' ? 'text-slate-400 group-hover:text-blue-400 transition-colors' : 'text-slate-500'}`} />
                     {project.shootingStartDate && project.shootingEndDate ? (
                       <span>
-                        {new Date(project.shootingStartDate).toLocaleDateString()} - {new Date(project.shootingEndDate).toLocaleDateString()}
+                        {parseLocalDate(project.shootingStartDate).toLocaleDateString('fr-FR')} - {parseLocalDate(project.shootingEndDate).toLocaleDateString('fr-FR')}
                       </span>
                     ) : (
                       <span className="italic opacity-80">Définir les dates de tournage</span>
@@ -603,7 +611,7 @@ const AppContent: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-3 md:gap-6 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 lg:gap-4 shrink-0">
 
             {/* Quick Add to Google Calendar */}
             <button

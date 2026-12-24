@@ -8,6 +8,7 @@ import { useTeam } from '@/context/TeamContext';
 import { useMarketplace } from '@/context/MarketplaceContext'; // Added
 import { useLogistics } from '@/context/LogisticsContext';
 import { useAlertCounts } from '@/hooks/useAlertCounts';
+import { toLocalDateStr, parseLocalDate, getISOWeekAndYear } from '../utils/dateUtils';
 import { PHASE_META, useUiExperience } from '@/hooks/useUiExperience';
 import { AlertBadge } from './AlertBadge';
 import { MyListsWidget } from './MyListsWidget';
@@ -111,20 +112,12 @@ const HoursWidget = ({ onClick }: { onClick: () => void }) => {
     const { project, user } = useProject();
     // Logic extracted
     const formatted = React.useMemo(() => {
-        const now = new Date();
-        const getWeekNumber = (d: Date) => {
-            d = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
-            d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
-            const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
-            return Math.ceil((((d.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
-        };
-        const currentWeek = getWeekNumber(now);
-        const currentYear = now.getUTCFullYear();
+        const { week: currentWeek, year: currentYear } = getISOWeekAndYear(new Date());
 
         const currentWeekLogs = project.timeLogs?.filter(l => {
             if (l.userId !== user?.email) return false;
-            const logDate = new Date(l.date);
-            return getWeekNumber(logDate) === currentWeek && logDate.getUTCFullYear() === currentYear;
+            const logIso = getISOWeekAndYear(parseLocalDate(l.date));
+            return logIso.week === currentWeek && logIso.year === currentYear;
         }) || [];
 
         const total = currentWeekLogs.reduce((acc, l) => acc + l.totalHours, 0);
@@ -150,22 +143,24 @@ const RenfortsWidget = ({ onClick }: { onClick: () => void }) => {
     const alerts = useAlertCounts();
     const count = React.useMemo(() => {
         const now = new Date();
-        const getWeekNumber = (d: Date) => {
-            d = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
-            d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
-            const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
-            return Math.ceil((((d.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
-        };
-        const currentWeek = getWeekNumber(now);
-        const currentYear = now.getUTCFullYear();
+        const dow = now.getDay();
+        const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (dow === 0 ? 6 : dow - 1));
+        const sunday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 6);
+        const weekStartIso = toLocalDateStr(monday);
+        const weekEndIso = toLocalDateStr(sunday);
+
         let c = 0;
         (project.reinforcements || []).forEach(r => {
-            const rDate = new Date(r.date);
-            const rWeek = getWeekNumber(rDate);
-            if (rWeek === currentWeek && rDate.getUTCFullYear() === currentYear) {
-                if (currentDept === 'PRODUCTION' || r.department === currentDept) {
-                    c += (r.staff?.length || r.names?.length || 0);
-                }
+            if (currentDept !== 'PRODUCTION' && r.department !== currentDept) return;
+            const staffList = r.staff || [];
+            if (staffList.length > 0) {
+                staffList.forEach(s => {
+                    const start = r.date;
+                    const end = s.endDate && s.endDate >= start ? s.endDate : start;
+                    if (start <= weekEndIso && end >= weekStartIso) c += 1;
+                });
+            } else if (r.names && r.names.length > 0) {
+                if (r.date >= weekStartIso && r.date <= weekEndIso) c += r.names.length;
             }
         });
         return c;
@@ -195,11 +190,10 @@ const LogisticsWidget = ({ onClick }: { onClick: () => void }) => {
     const { currentDept } = useProject();
     const { logistics } = useLogistics();
     const alerts = useAlertCounts();
+    const todayIso = toLocalDateStr();
     const upcoming = (logistics || []).filter(l => {
-        const d = new Date(l.date);
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        if (d < today) return false;
+        if (!l.date || l.date < todayIso) return false;
+        if (l.type === 'usage' || l.status === 'CANCELLED' || l.status === 'COMPLETED') return false;
 
         // Production & Régie see all
         if (currentDept === 'PRODUCTION' || currentDept === 'Régie' || currentDept === 'REGIE') return true;
@@ -230,9 +224,9 @@ const LogisticsWidget = ({ onClick }: { onClick: () => void }) => {
 
 const EnergyWidget = ({ onClick }: { onClick: () => void }) => {
     const { project, currentDept } = useProject();
-    if (currentDept !== 'PRODUCTION' && currentDept !== 'Régie' && currentDept !== 'REGIE') return null;
+    if (currentDept !== 'PRODUCTION' && currentDept !== Department.LUMIERE) return null;
 
-    const todayLog = (project.energyLogs || []).find(l => l.date === new Date().toISOString().split('T')[0]);
+    const todayLog = (project.energyLogs || []).find(l => l.date === toLocalDateStr());
     const hours = todayLog?.generatorHours || 0;
 
     return (
@@ -251,7 +245,7 @@ const EnergyWidget = ({ onClick }: { onClick: () => void }) => {
 
 const CateringWidget = ({ onClick }: { onClick: () => void }) => {
     const { project } = useProject();
-    const todayCount = project.cateringLogs?.filter(l => l.date === new Date().toISOString().split('T')[0] && l.hasEaten).length || 0;
+    const todayCount = project.cateringLogs?.filter(l => l.date === toLocalDateStr() && l.hasEaten).length || 0;
     return (
         <button onClick={onClick} className={THEME_CLASSES.QUOTIDIEN}>
             <div className="flex justify-between items-start">
@@ -367,7 +361,7 @@ const RetroPlanningTile = ({ onClick }: { onClick: () => void }) => {
     const { project } = useProject();
     const alerts = useAlertCounts();
     const events = project.retroPlanning || [];
-    const today = new Date().toISOString().split('T')[0];
+    const today = toLocalDateStr();
     const upcoming = events
         .filter(e => e.status !== 'DONE' && (e.endDate || e.startDate) >= today)
         .sort((a, b) => a.startDate.localeCompare(b.startDate));
@@ -384,7 +378,7 @@ const RetroPlanningTile = ({ onClick }: { onClick: () => void }) => {
             </div>
             <p className="text-4xl font-bold mt-2 text-amber-400">{upcoming.length}</p>
             <p className="text-xs text-slate-400 mt-1 truncate">
-                {nextEvent ? `Prochain : ${nextEvent.title}` : 'Calendrier de prépa'}
+                {nextEvent ? `À venir · ${nextEvent.title}` : 'Jalons à venir'}
             </p>
             {alerts.retroPlanning > 0 && (
                 <p className="text-xs text-red-400 font-semibold mt-1">
@@ -435,7 +429,7 @@ export const ProjectManager: React.FC<ProjectManagerProps> = ({
     const alerts = useAlertCounts();
     const { phase, setPhase, canChangePhase, uiMode, setUiMode, isEssentialWidget } = useUiExperience();
 
-    const todayIso = useMemo(() => new Date().toISOString().split('T')[0], []);
+    const todayIso = useMemo(() => toLocalDateStr(), []);
 
     // Prep / Countdown summary data
     const daysToJ1 = useMemo(() => {
@@ -572,9 +566,9 @@ export const ProjectManager: React.FC<ProjectManagerProps> = ({
         if (id === 'buyback' && features?.['local_marketplace'] === false) return null;
         if (id === 'social' && features?.['social'] === false) return null;
 
-        // Permissions checks
-        if (id === 'catering' && currentDept !== 'Régie' && currentDept !== 'PRODUCTION') return null;
-        if (id === 'energy' && currentDept !== 'Régie' && currentDept !== 'REGIE' && currentDept !== 'PRODUCTION') return null;
+        // Permissions checks (aligned with Sidebar & module guards)
+        if (id === 'catering' && currentDept !== 'Régie' && currentDept !== 'REGIE' && currentDept !== 'PRODUCTION') return null;
+        if (id === 'energy' && currentDept !== Department.LUMIERE && currentDept !== 'PRODUCTION') return null;
         if (id === 'orders' && currentDept !== 'Régie' && currentDept !== 'REGIE' && currentDept !== 'PRODUCTION') return null;
 
 
@@ -591,7 +585,7 @@ export const ProjectManager: React.FC<ProjectManagerProps> = ({
             case 'catering': return <CateringWidget onClick={() => setActiveTab('catering')} />;
             case 'expenses': return <ExpensesWidget onClick={() => setActiveTab('expenses')} />;
             case 'team': return <TeamWidget onClick={() => setActiveTab('team')} />;
-            case 'buyback': return <BuyBackWidget onClick={() => setActiveTab('buyback')} />;
+            case 'buyback': return <BuyBackWidget onClick={() => setActiveTab('local_marketplace')} />;
             case 'social': return <SocialWidget onClick={() => setActiveTab('social')} />;
             case 'my-lists': return <MyListsTile onClick={() => setActiveTab('my-lists')} />;
             default: return null;

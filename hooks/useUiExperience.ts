@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useProject } from '../context/ProjectContext';
 import { ProjectPhase } from '../types';
+import { toLocalDateStr } from '../utils/dateUtils';
 
 export type UiMode = 'ESSENTIAL' | 'COMPLETE';
 
@@ -112,7 +113,7 @@ export const useUiExperience = () => {
     if (project?.phase === 'PREP' || project?.phase === 'SHOOT' || project?.phase === 'WRAP') {
       return project.phase;
     }
-    const today = new Date().toISOString().split('T')[0];
+    const today = toLocalDateStr();
     if (project?.shootingStartDate && today < project.shootingStartDate) {
       return 'PREP';
     }

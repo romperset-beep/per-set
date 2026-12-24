@@ -231,6 +231,7 @@ export const ProjectConfigurationModal: React.FC<ProjectConfigurationModalProps>
                     </p>
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                         {[
+                            { id: 'retro-planning', label: 'Rétro-Planning', desc: 'Calendrier de préparation & jalons' },
                             { id: 'pdt-manager', label: 'Gestion des PDT', desc: 'Analyse et planning de tournage' },
                             { id: 'orders', label: 'Commandes', desc: 'Validation et suivi des achats' },
                             { id: 'callsheets', label: 'Feuilles de Service', desc: "Création et diffusion d'appels" },

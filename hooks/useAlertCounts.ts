@@ -68,15 +68,16 @@ export const useAlertCounts = (): AlertCounts => {
           }, 0)
         : 0;
 
-    // 4. Aller-Retour Matériel / Logistique
+    // 4. Aller-Retour Matériel / Logistique (exclut usage / annulés / terminés)
     let logisticsAlerts = 0;
     if (features?.['logistics'] !== false) {
-      if (isRegie) {
-        logisticsAlerts = (logistics || []).filter((r) => r.status === 'APPROVED').length;
-      } else if (isProd) {
-        logisticsAlerts = (logistics || []).filter((r) => Boolean(r.pendingDate)).length;
+      const activeLogistics = (logistics || []).filter(
+        (r) => r.type !== 'usage' && r.status !== 'CANCELLED' && r.status !== 'COMPLETED'
+      );
+      if (isProd || isRegie) {
+        logisticsAlerts = activeLogistics.filter((r) => Boolean(r.pendingDate)).length;
       } else {
-        logisticsAlerts = (logistics || []).filter(
+        logisticsAlerts = activeLogistics.filter(
           (r) => Boolean(r.pendingDate) && r.department === currentDept
         ).length;
       }
@@ -94,9 +95,9 @@ export const useAlertCounts = (): AlertCounts => {
         ? unreadSocialCount || 0
         : 0;
 
-    // 7. Revente Inter-Productions (desktop uniquement, PRODUCTION & Régie)
+    // 7. Revente Inter-Productions (desktop uniquement, PRODUCTION uniquement — aligné avec Sidebar)
     const interMarketplace =
-      features?.['inter_marketplace'] !== false && !isMobile && (isProd || isRegie)
+      features?.['inter_marketplace'] !== false && !isMobile && isProd
         ? unreadMarketplaceCount || 0
         : 0;
 

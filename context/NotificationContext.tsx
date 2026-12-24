@@ -51,8 +51,13 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
     // App.tsx structure: Auth -> Project -> Social -> Marketplace -> Notification -> AppContent
     // So we can use useProject().
 
-    const { project } = useProject();
+    const { project, currentDept } = useProject();
     const { user } = useAuth(); // If we need user info
+
+    const isNotificationVisibleForDept = (n: Notification, dept?: string) => {
+        if (!dept || dept === 'PRODUCTION' || dept === 'Régie' || dept === 'REGIE') return true;
+        return n.targetDept === dept || n.targetDept === undefined;
+    };
 
     // Sync Notifications
     useEffect(() => {
@@ -182,27 +187,43 @@ export const NotificationProvider: React.FC<{ children: ReactNode }> = ({ childr
 
     const clearAllNotifications = async () => {
         try {
+            const activeDept = currentDept || user?.department;
+            const visibleNotifs = notifications.filter(n => isNotificationVisibleForDept(n, activeDept));
+            if (visibleNotifs.length === 0) return;
+
             const projectId = project.id;
             if (!projectId || projectId === 'default-project') {
-                setNotifications([]);
+                setNotifications(prev => prev.filter(n => !visibleNotifs.some(v => v.id === n.id)));
                 return;
             }
 
-            // Collect IDs of currently loaded notifications (which are specific to user view usually, but here global project notifs?)
-            const toDelete = notifications.map(n => n.id);
-            if (toDelete.length === 0) return;
+            // Only delete notifications specifically scoped to this department (never wipe global/other departments' notifs)
+            const deletable = visibleNotifs.filter(n =>
+                activeDept === 'PRODUCTION'
+                    ? (!n.targetDept || n.targetDept === 'PRODUCTION')
+                    : n.targetDept === activeDept
+            );
+            const markReadOnly = visibleNotifs.filter(n => !deletable.some(d => d.id === n.id) && !n.read);
 
-            const promises = toDelete.map(id => deleteDoc(doc(db, 'projects', projectId, 'notifications', id)));
-            await Promise.all(promises);
+            await Promise.all([
+                ...deletable.map(n => deleteDoc(doc(db, 'projects', projectId, 'notifications', n.id))),
+                ...markReadOnly.map(n => updateDoc(doc(db, 'projects', projectId, 'notifications', n.id), { read: true })),
+            ]);
 
-            // State will update via snapshot, but we can optimistically clear
-            setNotifications([]);
+            setNotifications(prev =>
+                prev
+                    .filter(n => !deletable.some(d => d.id === n.id))
+                    .map(n => markReadOnly.some(m => m.id === n.id) ? { ...n, read: true } : n)
+            );
         } catch (err: unknown) {
             console.error("Error clearing notifications:", err);
         }
     };
 
-    const unreadNotificationCount = notifications.filter(n => !n.read).length;
+    const activeDeptForCount = currentDept || user?.department;
+    const unreadNotificationCount = notifications.filter(
+        n => !n.read && isNotificationVisibleForDept(n, activeDeptForCount)
+    ).length;
 
     return (
         <NotificationContext.Provider value={{

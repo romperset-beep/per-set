@@ -14,6 +14,8 @@ export const MyListsWidget: React.FC = () => {
     const [creationType, setCreationType] = useState<'CONSUMABLE' | 'MATERIAL' | null>(null);
     const [allTemplates, setAllTemplates] = useState<UserTemplate[]>([]);
 
+    const [hasAutoSelectedTab, setHasAutoSelectedTab] = useState(false);
+
     React.useEffect(() => {
         fetchTemplates();
     }, [user, isEditModalOpen]); // Reload on user change or modal close
@@ -22,6 +24,17 @@ export const MyListsWidget: React.FC = () => {
         if (!getUserTemplates) return; // Safety check
         const t = await getUserTemplates();
         setAllTemplates(t);
+
+        // Open directly on Matériel tab if user only has Material lists (avoid empty Consumables tab)
+        if (!hasAutoSelectedTab && user) {
+            const mine = t.filter(item => item.userId === user.email || item.userId === user.id);
+            const hasConsumables = mine.some(item => !item.type || item.type === 'CONSUMABLE');
+            const hasMaterial = mine.some(item => item.type === 'MATERIAL');
+            if (!hasConsumables && hasMaterial) {
+                setActiveTab('MATERIAL');
+            }
+            setHasAutoSelectedTab(true);
+        }
     };
 
     const templates = allTemplates.filter(t =>

@@ -4,6 +4,7 @@ import { Upload, FileText, CheckCircle, AlertTriangle, Loader2, Calendar, Eye, D
 import { Project, PDTAnalysisResult, User, PDTSequence, PDTDay } from '../types';
 import { PDTGridView } from './PDTGridView';
 import { useProject } from '../context/ProjectContext';
+import { parseLocalDate, toLocalDateStr, addLocalDays } from '../utils/dateUtils';
 import { useNotification } from '../context/NotificationContext';
 import { useLogistics } from '../context/LogisticsContext';
 import { useToast } from '../hooks/useToast';
@@ -13,7 +14,7 @@ import { generatePDTTemplate, parsePDTMatrix } from '../services/matrixService';
 import * as XLSX from 'xlsx';
 
 export const PDTManager: React.FC = () => {
-    const { project, updateProjectDetails, addReinforcement } = useProject();
+    const { project, updateProjectDetails, addReinforcement, deleteReinforcement } = useProject();
     const { logistics, addLogisticsRequest } = useLogistics();
     const { addNotification } = useNotification();
     const toast = useToast();
@@ -340,7 +341,7 @@ export const PDTManager: React.FC = () => {
                     updates.pdtDays.forEach((d: any) => {
                         const loc = d.linkedLocation || d.location;
                         if (!loc) return;
-                        const date = new Date(d.date);
+                        const date = parseLocalDate(d.date);
                         if (!locationDates[loc]) {
                             locationDates[loc] = { start: date, end: date };
                         } else {
@@ -394,14 +395,9 @@ export const PDTManager: React.FC = () => {
                     // 2. Sync Location
                     if (req.linkedLocation && locationDates[req.linkedLocation]) {
                         const { start, end } = locationDates[req.linkedLocation];
-                        let newDate = new Date(start);
-                        if (req.linkType === 'DEMONTAGE') {
-                            newDate = new Date(end);
-                        }
+                        const baseIso = toLocalDateStr(req.linkType === 'DEMONTAGE' ? end : start);
                         const offset = req.dayOffset || 0;
-                        newDate.setDate(newDate.getDate() + offset);
-
-                        const newDateStr = newDate.toISOString().split('T')[0];
+                        const newDateStr = addLocalDays(baseIso, offset);
                         if (newDateStr !== req.date) {
                             // Store as PENDING proposal, don't change actual date
                             updatedReq = { ...updatedReq, pendingDate: newDateStr };
@@ -413,8 +409,8 @@ export const PDTManager: React.FC = () => {
                         await addLogisticsRequest(updatedReq);
 
                         // Notify the owning department about the proposed change
-                        const oldDateDisplay = new Date(req.date).toLocaleDateString('fr-FR', { weekday: 'short', day: '2-digit', month: 'short' });
-                        const newDateDisplay = new Date(updatedReq.pendingDate!).toLocaleDateString('fr-FR', { weekday: 'short', day: '2-digit', month: 'short' });
+                        const oldDateDisplay = parseLocalDate(req.date).toLocaleDateString('fr-FR', { weekday: 'short', day: '2-digit', month: 'short' });
+                        const newDateDisplay = parseLocalDate(updatedReq.pendingDate!).toLocaleDateString('fr-FR', { weekday: 'short', day: '2-digit', month: 'short' });
                         const typeLabel = req.type === 'pickup' ? 'Enlèvement' : req.type === 'dropoff' ? 'Retour' : req.type === 'usage' ? 'Utilisation' : req.type;
                         await addNotification(
                             `📦 Déplacement proposé : ${typeLabel} "${req.description}" du ${oldDateDisplay} → ${newDateDisplay} — Validation requise`,
@@ -433,7 +429,7 @@ export const PDTManager: React.FC = () => {
                     updates.pdtDays.forEach((d: any) => {
                         const loc = d.linkedLocation || d.location;
                         if (!loc) return;
-                        const date = new Date(d.date);
+                        const date = parseLocalDate(d.date);
                         if (!locationDates[loc]) {
                             locationDates[loc] = { start: date, end: date };
                         } else {
@@ -468,13 +464,9 @@ export const PDTManager: React.FC = () => {
 
                     if (item.staff.linkedLocation && locationDates[item.staff.linkedLocation]) {
                         const { start, end } = locationDates[item.staff.linkedLocation];
-                        let targetDateObj = new Date(start);
-                        if (item.staff.linkType === 'DEMONTAGE') {
-                            targetDateObj = new Date(end);
-                        }
+                        const baseIso = toLocalDateStr(item.staff.linkType === 'DEMONTAGE' ? end : start);
                         const offset = item.staff.dayOffset || 0;
-                        targetDateObj.setDate(targetDateObj.getDate() + offset);
-                        const targetDateStr = targetDateObj.toISOString().split('T')[0];
+                        const targetDateStr = addLocalDays(baseIso, offset);
                         if (targetDateStr !== item.date) {
                             newDate = targetDateStr;
                             changed = true;
@@ -502,6 +494,14 @@ export const PDTManager: React.FC = () => {
                         }
                         newReinforcementsMap[key].staff.push(item.staff);
                     });
+
+                    // Remove stale reinforcement docs whose staff moved away to prevent duplicates
+                    const newKeys = new Set(Object.keys(newReinforcementsMap));
+                    for (const oldReinf of project.reinforcements) {
+                        if (!newKeys.has(oldReinf.id)) {
+                            await deleteReinforcement(oldReinf.id);
+                        }
+                    }
 
                     // Write each updated reinforcement to subcollection
                     for (const reinforcement of Object.values(newReinforcementsMap)) {
