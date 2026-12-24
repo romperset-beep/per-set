@@ -282,7 +282,9 @@ export interface ReinforcementDetail {
   phone?: string;
   email?: string;
   role?: string; // Poste / Fonction
-  members?: ReinforcementMember[]; // Multi-person team (e.g., 2nd Unit)
+  endDate?: string; // YYYY-MM-DD (optional end date for multi-day renforts, e.g. "Du 18/02 au 24/02")
+  members?: ReinforcementMember[]; // Multi-person team / Poste slots (1er, 2nd, 3ème...)
+  slotsInitialized?: boolean; // True once default poste slots have been edited or trimmed
   linkedSequenceId?: string; // Added: Link to PDT Sequence
   linkedLocation?: string; // New: Link to PDT Location (City/Lieu)
   linkType?: 'PRELIGHT' | 'DEMONTAGE' | 'SHOOTING'; // New: Type of link

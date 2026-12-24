@@ -397,7 +397,7 @@ export const LogisticsMonthCalendar: React.FC<LogisticsMonthCalendarProps> = ({
             <div
               key={d}
               className={`py-2.5 text-center text-xs font-bold uppercase tracking-wider ${
-                idx >= 5 ? 'text-slate-500' : 'text-slate-300'
+                idx >= 5 ? 'text-slate-500 bg-slate-950/45' : 'text-slate-300'
               }`}
             >
               {d}
@@ -418,11 +418,12 @@ export const LogisticsMonthCalendar: React.FC<LogisticsMonthCalendarProps> = ({
                   {relWeek !== null ? `S${relWeek}` : `S${wIdx + 1}`}
                 </div>
 
-                {week.map((cell) => {
+                {week.map((cell, dayIdx) => {
                   const dayReqs = requestsByDate[cell.iso] || [];
                   const pdtDay = showPdtOverlay ? pdtByDate[cell.iso] : undefined;
                   const isToday = cell.iso === todayIso;
                   const isSelected = cell.iso === selectedDay;
+                  const isWeekend = dayIdx >= 5;
                   const isDragTarget = dragOverIso === cell.iso;
                   const hasSaturdayWarn =
                     cell.dow === 6 &&
@@ -447,8 +448,10 @@ export const LogisticsMonthCalendar: React.FC<LogisticsMonthCalendarProps> = ({
                       }}
                       className={`group min-h-[76px] sm:min-h-[120px] p-1 sm:p-1.5 border-r border-cinema-700/50 last:border-r-0 transition-colors cursor-pointer flex flex-col gap-1 ${
                         !cell.inMonth
-                          ? 'bg-cinema-950/50 opacity-45'
-                          : 'bg-cinema-800/40 hover:bg-cinema-700/30'
+                          ? 'bg-slate-950/60 opacity-45'
+                          : isWeekend
+                            ? 'bg-slate-950/45 hover:bg-slate-900/60'
+                            : 'bg-cinema-800/40 hover:bg-cinema-700/30'
                       } ${isSelected ? 'ring-1 ring-inset ring-amber-400/70 bg-amber-500/5' : ''} ${
                         isDragTarget ? 'ring-2 ring-inset ring-amber-400 bg-amber-500/15' : ''
                       }`}
@@ -459,9 +462,11 @@ export const LogisticsMonthCalendar: React.FC<LogisticsMonthCalendarProps> = ({
                           className={`text-xs font-bold w-6 h-6 flex items-center justify-center rounded-full ${
                             isToday
                               ? 'bg-amber-500 text-cinema-900'
-                              : cell.inMonth
-                                ? 'text-slate-200'
-                                : 'text-slate-500'
+                              : !cell.inMonth
+                                ? 'text-slate-500'
+                                : isWeekend
+                                  ? 'text-slate-400'
+                                  : 'text-slate-200'
                           }`}
                         >
                           {cell.day}

@@ -455,9 +455,34 @@ export const ProjectManager: React.FC<ProjectManagerProps> = ({
     }, [project.retroPlanning, todayIso]);
 
     const nextLogisticsEvent = useMemo(() => {
-        return (logistics || [])
-            .filter((l) => l.date >= todayIso && (currentDept === 'PRODUCTION' || currentDept === 'Régie' || currentDept === 'REGIE' || l.department === currentDept))
-            .sort((a, b) => a.date.localeCompare(b.date))[0] || null;
+        const upcomingTransports = (logistics || [])
+            .filter(
+                (l) =>
+                    l.date >= todayIso &&
+                    l.type !== 'usage' &&
+                    l.status !== 'CANCELLED' &&
+                    l.status !== 'COMPLETED' &&
+                    (currentDept === 'PRODUCTION' || currentDept === 'Régie' || currentDept === 'REGIE' || l.department === currentDept)
+            )
+            .sort((a, b) => a.date.localeCompare(b.date) || (a.time || '').localeCompare(b.time || ''));
+
+        const next = upcomingTransports[0] || null;
+        if (!next) return null;
+
+        // Resolve associated return date (either roundtrip.returnDate or the next dropoff for the same dept)
+        let returnDate = next.returnDate || '';
+        if (!returnDate && (next.type === 'pickup' || next.type === 'pickup_set')) {
+            const matchingDropoff = upcomingTransports.find(
+                (l) =>
+                    l.id !== next.id &&
+                    l.date >= next.date &&
+                    l.department === next.department &&
+                    (l.type === 'dropoff' || l.type === 'dropoff_set')
+            );
+            if (matchingDropoff) returnDate = matchingDropoff.date;
+        }
+
+        return { ...next, resolvedReturnDate: returnDate || undefined };
     }, [logistics, todayIso, currentDept]);
 
     const quickActions = useMemo(() => {
@@ -723,12 +748,26 @@ export const ProjectManager: React.FC<ProjectManagerProps> = ({
                         >
                             <Truck className="h-5 w-5 text-amber-400 shrink-0" />
                             <div className="min-w-0">
-                                <div className="text-[10px] font-bold uppercase text-slate-400">Prochain transport</div>
-                                <div className="text-xs font-bold text-white truncate max-w-[200px]">
+                                <div className="text-[10px] font-bold uppercase text-slate-400">
+                                    Prochain transport
+                                    {nextLogisticsEvent.type === 'pickup' || nextLogisticsEvent.type === 'pickup_set'
+                                        ? ' · Enlèvement'
+                                        : nextLogisticsEvent.type === 'dropoff' || nextLogisticsEvent.type === 'dropoff_set'
+                                            ? ' · Retour'
+                                            : nextLogisticsEvent.type === 'roundtrip'
+                                                ? ' · Aller-Retour'
+                                                : ''}
+                                </div>
+                                <div className="text-xs font-bold text-white truncate max-w-[220px]">
                                     {nextLogisticsEvent.location}
                                 </div>
                                 <div className="text-[11px] text-amber-300 font-mono">
                                     {new Date(`${nextLogisticsEvent.date}T12:00:00`).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' })} · {nextLogisticsEvent.time || '09:00'}
+                                    {nextLogisticsEvent.resolvedReturnDate && nextLogisticsEvent.resolvedReturnDate !== nextLogisticsEvent.date && (
+                                        <span className="text-indigo-300">
+                                            {' '}→ retour {new Date(`${nextLogisticsEvent.resolvedReturnDate}T12:00:00`).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' })}
+                                        </span>
+                                    )}
                                 </div>
                             </div>
                         </button>

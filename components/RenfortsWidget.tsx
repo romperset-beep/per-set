@@ -1,16 +1,352 @@
 
 import React, { useState, useMemo } from 'react';
 import { useProject } from '../context/ProjectContext';
+import { useTeam } from '../context/TeamContext';
 import { useNotification } from '../context/NotificationContext'; // Added
 import { Department, Reinforcement, ReinforcementDetail, ReinforcementMember } from '../types';
-import { ChevronLeft, ChevronRight, Plus, Calendar, Clock, MapPin, User, Truck, Phone, Mail, X, Trash2, Edit2, AlertCircle, Users, UserPlus, ChevronDown, Download, Check, ShieldCheck } from "lucide-react";
+import { ChevronLeft, ChevronRight, Plus, Calendar, Clock, MapPin, User, Truck, Phone, Mail, X, Trash2, Edit2, AlertCircle, Users, UserPlus, ChevronDown, Download, Check, ShieldCheck, BookOpen } from "lucide-react";
 import toast from 'react-hot-toast';
 import { AlertBadge } from './AlertBadge';
 
+interface BibleContact {
+    id: string;
+    fullName: string;
+    role: string;
+    department: string;
+    departments: string[];
+    phone: string;
+    email: string;
+}
+
 export const RenfortsWidget: React.FC = () => {
-    const { project, updateProjectDetails, user, currentDept, addReinforcement, updateReinforcement, deleteReinforcement } = useProject();
+    const { project, updateProjectDetails, user, currentDept, userProfiles, addReinforcement, updateReinforcement, deleteReinforcement } = useProject();
+    const { offlineMembers } = useTeam();
     const { addNotification } = useNotification();
     const { notifications, markAsRead } = useNotification(); // Added
+
+    // --- La Bible Contacts (for autocomplete on poste name inputs) ---
+    const [activeBibleField, setActiveBibleField] = useState<string | null>(null);
+
+    const normalizeSearch = (str: string) =>
+        (str || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+
+    const bibleContacts = useMemo<BibleContact[]>(() => {
+        const list: BibleContact[] = [];
+
+        const isGenericDept = (dept: string) => {
+            const d = normalizeSearch(dept);
+            return !d || d === 'production';
+        };
+
+        const upsert = (entry: Omit<BibleContact, 'departments'>) => {
+            const name = entry.fullName.trim();
+            if (!name) return;
+            const nameKey = normalizeSearch(name);
+            const emailKey = normalizeSearch(entry.email);
+
+            const existingIdx = list.findIndex((c) => {
+                if (normalizeSearch(c.fullName) === nameKey) return true;
+                if (emailKey && normalizeSearch(c.email) === emailKey) return true;
+                return false;
+            });
+
+            if (existingIdx === -1) {
+                list.push({
+                    ...entry,
+                    fullName: name,
+                    departments: entry.department ? [entry.department] : []
+                });
+            } else {
+                const existing = list[existingIdx];
+                const mergedDepts = Array.from(
+                    new Set([...existing.departments, ...(entry.department ? [entry.department] : [])])
+                );
+                // Prefer a specific crew department (e.g. Caméra) over generic PRODUCTION
+                const bestDept =
+                    !isGenericDept(existing.department)
+                        ? existing.department
+                        : !isGenericDept(entry.department)
+                            ? entry.department
+                            : existing.department || entry.department;
+                // Prefer the more complete full name (e.g. "Romain PERSET" over "Romain")
+                const bestName = name.length > existing.fullName.length ? name : existing.fullName;
+
+                list[existingIdx] = {
+                    ...existing,
+                    fullName: bestName,
+                    role: existing.role || entry.role,
+                    department: bestDept,
+                    departments: mergedDepts,
+                    phone: existing.phone || entry.phone,
+                    email: existing.email || entry.email
+                };
+            }
+        };
+
+        // 1. Offline members FIRST (La Bible has exact crew departments & roles, e.g. Caméra)
+        (offlineMembers || []).forEach((m) => {
+            const fullName = `${m.firstName || ''} ${m.lastName || ''}`.trim();
+            upsert({
+                id: `offline_${m.id}`,
+                fullName,
+                role: m.role || '',
+                department: (m.department as string) || '',
+                phone: m.phone || '',
+                email: m.email || ''
+            });
+        });
+
+        // 2. Online profiles belonging to this project (merged cleanly without overriding Bible dept)
+        (userProfiles || []).forEach((profile: any) => {
+            if (!project?.id) return;
+            const inProject =
+                profile.currentProjectId === project.id ||
+                (Array.isArray(profile.projectHistory) &&
+                    profile.projectHistory.some((h: any) => h.projectId === project.id || h.id === project.id)) ||
+                Boolean(project.members && project.members[profile.id]);
+            if (!inProject) return;
+
+            const fullName = `${profile.firstName || ''} ${profile.lastName || ''}`.trim() || profile.name || '';
+            upsert({
+                id: `user_${profile.id}`,
+                fullName,
+                role: profile.role || '',
+                department: profile.department || '',
+                phone: profile.phone || '',
+                email: profile.email || ''
+            });
+        });
+
+        // 3. Fallback: include current logged-in user if not already present
+        if (user) {
+            const userFullName =
+                `${(user as any).firstName || ''} ${(user as any).lastName || ''}`.trim() ||
+                user.name ||
+                '';
+            if (userFullName) {
+                upsert({
+                    id: `current_${user.id || 'user'}`,
+                    fullName: userFullName,
+                    role: (user as any).role || '',
+                    department: (user.department as string) || '',
+                    phone: (user as any).phone || '',
+                    email: user.email || ''
+                });
+            }
+        }
+
+        return list.sort((a, b) => a.fullName.localeCompare(b.fullName, 'fr'));
+    }, [userProfiles, offlineMembers, project?.id, project?.members, user]);
+
+    // Detect the logged-in user's own crew department in La Bible (e.g. Caméra for Romain even when logged in as PRODUCTION)
+    const myCrewDept = useMemo<string>(() => {
+        if (!user) return '';
+        const userEmail = normalizeSearch(user.email || '');
+        const userFullName = normalizeSearch(
+            `${(user as any).firstName || ''} ${(user as any).lastName || ''}`.trim() || user.name || ''
+        );
+        const match = bibleContacts.find((c) => {
+            if (userEmail && normalizeSearch(c.email) === userEmail) return true;
+            if (userFullName && normalizeSearch(c.fullName) === userFullName) return true;
+            return false;
+        });
+        if (match && match.department && normalizeSearch(match.department) !== 'production') {
+            return match.department;
+        }
+        return '';
+    }, [bibleContacts, user]);
+
+    // Production-only working department for "Gérer mes Renforts" and creating requests (defaults to myCrewDept, e.g. Caméra)
+    const [prodManageDept, setProdManageDept] = useState<string>('');
+    const [newTargetDept, setNewTargetDept] = useState<string>('');
+    const activeManageDept =
+        user?.department === 'PRODUCTION'
+            ? (prodManageDept || myCrewDept || (currentDept as string))
+            : ((user?.department as string) || '');
+    const allDepartmentOptions = useMemo<string[]>(
+        () => [...Object.values(Department), 'PRODUCTION'],
+        []
+    );
+
+    const extractRank = (str: string): 1 | 2 | 3 | null => {
+        const s = normalizeSearch(str);
+        if (/\b(1er|1ere|1re|premier|premiere)\b/.test(s)) return 1;
+        if (/\b(2nd|2nde|2sd|2e|2eme|second|seconde|deuxieme)\b/.test(s)) return 2;
+        if (/\b(3e|3eme|troisieme)\b/.test(s)) return 3;
+        return null;
+    };
+
+    const matchesTargetRole = (contactRole: string, targetPoste?: string): boolean => {
+        const target = normalizeSearch(targetPoste || '');
+        const role = normalizeSearch(contactRole || '');
+        if (!target || !role) return false;
+
+        const targetRank = extractRank(target);
+        const roleRank = extractRank(role);
+
+        // If the target slot specifies a rank (1er / 2nd / 3ème), require the same rank
+        if (targetRank !== null) {
+            if (roleRank !== targetRank) return false;
+            // If target is generic "1er poste", rank match alone is enough
+            if (/\bposte\b/.test(target)) return true;
+            // If target mentions AC / assistant / camera, accept any assistant/ac/camera/operateur of that rank
+            if (/\b(ac|assistant|camera|cam|operateur)\b/.test(target)) {
+                return /\b(ac|assistant|camera|cam|operateur|point|focus)\b/.test(role);
+            }
+            if (/\b(elec|electricien|electro)\b/.test(target)) {
+                return /\b(elec|electricien|electro|lumiere)\b/.test(role);
+            }
+            if (/\b(machin|machiniste)\b/.test(target)) {
+                return /\b(machin|machiniste)\b/.test(role);
+            }
+            return true;
+        }
+
+        // No explicit rank: match meaningful keywords / cinema synonyms
+        if (/\bdit\b/.test(target) && /\b(dit|data)\b/.test(role)) return true;
+        if (/steadi/.test(target) && /steadi/.test(role)) return true;
+        if (/\bcadreur\b/.test(target) && /\b(cadreur|operateur)\b/.test(role)) return true;
+        if (/\b(chef op|dop|dir photo|directeur photo)\b/.test(target) && /\b(directeur de la photo|chef op|dop)\b/.test(role)) return true;
+
+        const stopWords = new Set(['de', 'du', 'la', 'le', 'les', 'des', 'et', 'en', 'au', 'aux', 'cam', 'poste', 'renfort', 'equipe']);
+        const keywords = target
+            .split(/[^a-z0-9]+/)
+            .filter((w) => w.length >= 3 && !stopWords.has(w));
+        if (keywords.length === 0) return false;
+        return keywords.some((kw) => role.includes(kw));
+    };
+
+    const getBibleSuggestions = (query: string, preferDept?: string, preferRole?: string): BibleContact[] => {
+        if (bibleContacts.length === 0) return [];
+        const qNorm = normalizeSearch(query);
+        const deptNorm = normalizeSearch(preferDept || '');
+        const hasSpecificDept = Boolean(deptNorm && deptNorm !== 'production');
+        const isSameDept = (c: BibleContact) =>
+            Boolean(hasSpecificDept && c.departments.some((d) => normalizeSearch(d) === deptNorm));
+
+        // Stay strictly within the renfort's department when contacts exist for that department
+        const deptContacts = hasSpecificDept ? bibleContacts.filter(isSameDept) : [];
+        const scopedPool = deptContacts.length > 0 ? deptContacts : bibleContacts;
+
+        const sortByRelevance = (items: BibleContact[]) =>
+            [...items].sort((a, b) => {
+                const aRole = matchesTargetRole(a.role, preferRole) ? 1 : 0;
+                const bRole = matchesTargetRole(b.role, preferRole) ? 1 : 0;
+
+                // 1. Matching poste first (e.g. 1er AC in Caméra)
+                if (aRole !== bRole) return bRole - aRole;
+
+                // 2. Prefix match when typing
+                if (qNorm) {
+                    const aPrefix = normalizeSearch(a.fullName).startsWith(qNorm) ? 1 : 0;
+                    const bPrefix = normalizeSearch(b.fullName).startsWith(qNorm) ? 1 : 0;
+                    if (aPrefix !== bPrefix) return bPrefix - aPrefix;
+                }
+
+                return a.fullName.localeCompare(b.fullName, 'fr');
+            });
+
+        if (!qNorm) {
+            return sortByRelevance(scopedPool);
+        }
+
+        const tokens = qNorm.split(/\s+/).filter(Boolean);
+        const matches = scopedPool.filter((c) => {
+            const haystack = `${normalizeSearch(c.fullName)} ${normalizeSearch(c.role)}`;
+            return tokens.every((t) => haystack.includes(t));
+        });
+
+        return sortByRelevance(matches).slice(0, 25);
+    };
+
+    const renderBibleDropdown = (
+        fieldKey: string,
+        query: string,
+        preferDept: string | undefined,
+        onSelect: (contact: BibleContact) => void,
+        align: 'right' | 'full' = 'right',
+        preferRole?: string
+    ) => {
+        if (activeBibleField !== fieldKey) return null;
+        const suggestions = getBibleSuggestions(query, preferDept, preferRole);
+        if (suggestions.length === 0) return null;
+
+        const deptNorm = normalizeSearch(preferDept || '');
+        const isQueryEmpty = !query.trim();
+        const positionClasses =
+            align === 'full'
+                ? 'left-0 right-0'
+                : 'right-0 w-full min-w-[260px] sm:min-w-[320px] max-w-[calc(100vw-3.5rem)]';
+
+        return (
+            <div
+                style={{ backgroundColor: '#0f172a' }}
+                className={`absolute ${positionClasses} top-full mt-1.5 z-[90] bg-slate-900 border-2 border-indigo-400/60 rounded-xl shadow-[0_18px_45px_rgba(0,0,0,0.9)] max-h-60 overflow-y-auto divide-y divide-slate-800`}
+            >
+                <div
+                    style={{ backgroundColor: '#1e293b' }}
+                    className="px-3 py-2 bg-slate-800 border-b border-slate-700 text-[11px] font-bold uppercase tracking-wider text-indigo-300 flex items-center justify-between gap-2 sticky top-0 z-10"
+                >
+                    <span className="flex items-center gap-1.5 truncate">
+                        <BookOpen className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                        <span className="truncate">
+                            {isQueryEmpty && preferDept && deptNorm !== 'production'
+                                ? `La Bible · ${preferRole ? `${preferRole} puis ` : ''}${preferDept} (${suggestions.length})`
+                                : `La Bible (${suggestions.length})`}
+                        </span>
+                    </span>
+                    <span className="text-[10px] font-normal normal-case text-slate-400 shrink-0">Cliquer pour remplir</span>
+                </div>
+                {suggestions.map((c) => {
+                    const sameDept = Boolean(deptNorm && deptNorm !== 'production' && c.departments.some((d) => normalizeSearch(d) === deptNorm));
+                    const sameRole = matchesTargetRole(c.role, preferRole);
+                    return (
+                        <button
+                            key={c.id}
+                            type="button"
+                            onMouseDown={(e) => {
+                                e.preventDefault();
+                                onSelect(c);
+                                setActiveBibleField(null);
+                            }}
+                            className={`w-full px-3 py-2.5 text-left transition-colors flex flex-col gap-0.5 ${
+                                sameRole
+                                    ? 'bg-emerald-950/40 hover:bg-emerald-900/50'
+                                    : 'bg-slate-900 hover:bg-indigo-600/30'
+                            }`}
+                        >
+                            <div className="flex items-center justify-between gap-2 min-w-0">
+                                <span className="text-sm font-semibold text-white truncate">{c.fullName}</span>
+                                <div className="flex items-center gap-1 shrink-0">
+                                    {sameRole && preferRole && (
+                                        <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-emerald-500/25 text-emerald-300 border border-emerald-400/50">
+                                            ✓ {preferRole}
+                                        </span>
+                                    )}
+                                    {c.department && (
+                                        <span
+                                            className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${
+                                                sameDept
+                                                    ? 'bg-indigo-500/30 text-indigo-200 border border-indigo-400/50'
+                                                    : 'bg-slate-800 text-slate-300 border border-slate-700'
+                                            }`}
+                                        >
+                                            {c.department}
+                                        </span>
+                                    )}
+                                </div>
+                            </div>
+                            {(c.role || c.phone) && (
+                                <div className="text-xs text-slate-300/80 truncate">
+                                    {[c.role, c.phone].filter(Boolean).join(' · ')}
+                                </div>
+                            )}
+                        </button>
+                    );
+                })}
+            </div>
+        );
+    };
 
     React.useEffect(() => {
         // Clear notifications when viewing this tab.
@@ -40,11 +376,71 @@ export const RenfortsWidget: React.FC = () => {
         return [];
     };
 
+    // Concise "pourquoi du renfort" label for week/day summary headers
+    const getRenfortReasonLabel = (s: ReinforcementDetail): string => {
+        const cleanName = (s.name || '').replace(/\s*\((?:TBC|À recruter|A recruter)\)\s*$/i, '').trim();
+        const rawRole = (s.role || '').trim();
+        const shortRole = rawRole.split(/\s*[—–(]/)[0].trim();
+
+        if (!cleanName) return shortRole || rawRole;
+        if (!shortRole) return cleanName;
+
+        const normalize = (str: string) =>
+            str.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        const nameNorm = normalize(cleanName);
+        const roleNorm = normalize(shortRole);
+
+        const nameWords = nameNorm.split(/[^a-z0-9]+/).filter(w => w.length >= 2);
+        const roleWords = roleNorm.split(/[^a-z0-9]+/).filter(w => w.length >= 2);
+        const hasOverlap = nameWords.some(w => roleWords.includes(w));
+        const looksLikePosteOrTeam = /[0-9/&]|\b(technicien|equipe|renfort|cam|camera|unit|rig|drone|steadicam|grue|machin|elec|regie|son|deco|hmc|vfx|sfx|cascade|assistant|cadreur|chef|op|dit|data|essais)\b/i.test(nameNorm);
+
+        if (hasOverlap || looksLikePosteOrTeam) {
+            return cleanName;
+        }
+
+        return `${shortRole} (${cleanName})`;
+    };
+
+    // Default poste slots (1er, 2nd, 3ème) tailored by department
+    const getDefaultPostesForDept = (dept?: string): string[] => {
+        const normalized = (dept || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+        if (normalized.includes('camera')) return ['1er AC', '2nd AC', '3ème AC'];
+        if (normalized.includes('lumiere')) return ['1er Élec', '2nd Élec', '3ème Élec'];
+        if (normalized.includes('machinerie')) return ['1er Machiniste', '2nd Machiniste', '3ème Machiniste'];
+        if (normalized.includes('son')) return ['1er Assistant Son', '2nd Assistant Son', '3ème Assistant Son'];
+        if (normalized.includes('mise en scene')) return ['1er Assistant', '2nd Assistant', '3ème Assistant'];
+        return ['1er poste', '2nd poste', '3ème poste'];
+    };
+
+    const createDefaultSlots = (prefixId: string, dept?: string): ReinforcementMember[] =>
+        getDefaultPostesForDept(dept).map((roleLabel, idx) => ({
+            id: `${prefixId}_slot_${idx + 1}`,
+            role: roleLabel,
+            name: '',
+            phone: '',
+            email: ''
+        }));
+
+    const getEffectiveSlots = (s: ReinforcementDetail, dept?: string): ReinforcementMember[] => {
+        if (s.members && s.members.length > 0) return s.members;
+        if (s.slotsInitialized) return [];
+        return createDefaultSlots(s.id, dept);
+    };
+
+    const sanitizeMember = (m: ReinforcementMember): ReinforcementMember => ({
+        id: m.id,
+        name: (m.name || '').trim(),
+        role: (m.role || '').trim(),
+        phone: (m.phone || '').trim(),
+        email: (m.email || '').trim()
+    });
+
     // --- Production View State & Logic ---
     const [prodSelectedWeek, setProdSelectedWeek] = useState<string | null>(null); // 'YYYY-Wxx'
     const [prodExpandedDays, setProdExpandedDays] = useState<string[]>([]); // Date Strings
     const [prodExpandedDepts, setProdExpandedDepts] = useState<string[]>([]); // 'YYYY-MM-DD_DEPT'
-    const [viewMode, setViewMode] = useState<'OVERVIEW' | 'MY_TEAM' | 'VALIDATION'>('OVERVIEW');
+    const [viewMode, setViewMode] = useState<'OVERVIEW' | 'MY_TEAM' | 'VALIDATION'>('MY_TEAM');
 
     // Calculate Pending Validations
     const pendingValidationCount = useMemo(() => {
@@ -59,12 +455,79 @@ export const RenfortsWidget: React.FC = () => {
     const [isDragging, setIsDragging] = useState(false);
     const navThrottleRef = React.useRef<number>(0);
 
+    const toLocalDateStr = (d: Date): string => {
+        const year = d.getFullYear();
+        const month = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${year}-${month}-${day}`;
+    };
+
+    const parseLocalDate = (dateStr: string): Date => {
+        const [y, m, d] = dateStr.split('-').map(Number);
+        if (y && m && d) return new Date(y, m - 1, d);
+        return new Date(dateStr);
+    };
+
+    // Set of scheduled PDT shooting dates (so a 6-day shoot week Saturday like June 5 still counts if spanned)
+    const pdtShootDatesSet = useMemo(() => {
+        const set = new Set<string>();
+        (project.pdtDays || []).forEach((d) => {
+            if (d.date && d.type === 'SHOOT') set.add(d.date);
+        });
+        return set;
+    }, [project.pdtDays]);
+
+    const isRenfortActiveOnDate = (iso: string, startDateStr: string, endDateStr: string): boolean => {
+        if (iso < startDateStr || iso > endDateStr) return false;
+        if (iso === startDateStr || iso === endDateStr) return true;
+        const dow = parseLocalDate(iso).getDay();
+        if (dow === 0 || dow === 6) {
+            return pdtShootDatesSet.has(iso);
+        }
+        return true;
+    };
+
+    const formatDateRangeInfo = (startDateStr: string, endDateStr?: string): { label: string; shortLabel: string; days: number } | null => {
+        if (!startDateStr || !endDateStr || endDateStr <= startDateStr) return null;
+        const start = parseLocalDate(startDateStr);
+        const end = parseLocalDate(endDateStr);
+        let workingDays = 0;
+        const cursor = new Date(start);
+        let guard = 0;
+        while (cursor <= end && guard < 366) {
+            const iso = toLocalDateStr(cursor);
+            if (isRenfortActiveOnDate(iso, startDateStr, endDateStr)) {
+                workingDays += 1;
+            }
+            cursor.setDate(cursor.getDate() + 1);
+            guard += 1;
+        }
+        if (workingDays <= 1) return null;
+        const fmt = (dt: Date) => dt.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' });
+        return {
+            label: `Du ${fmt(start)} au ${fmt(end)} (${workingDays} j)`,
+            shortLabel: `${fmt(start)} → ${fmt(end)}`,
+            days: workingDays
+        };
+    };
+
+    const renderDateRangePill = (startDateStr: string, endDateStr?: string) => {
+        const info = formatDateRangeInfo(startDateStr, endDateStr);
+        if (!info) return null;
+        return (
+            <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/35 shrink-0">
+                <Calendar className="h-3 w-3 shrink-0" />
+                {info.label}
+            </span>
+        );
+    };
+
     // Helper: Get Week Info (Relative to Shooting Start or ISO)
     const getWeekInfo = (d: Date) => {
         // 1. Try Relative to Shooting Start
         if (project.shootingStartDate) {
-            const start = new Date(project.shootingStartDate);
-            const target = new Date(d);
+            const start = parseLocalDate(project.shootingStartDate);
+            const target = new Date(d.getFullYear(), d.getMonth(), d.getDate());
             target.setHours(0, 0, 0, 0);
             start.setHours(0, 0, 0, 0);
 
@@ -79,10 +542,12 @@ export const RenfortsWidget: React.FC = () => {
             const startUTC = Date.UTC(alignedStart.getFullYear(), alignedStart.getMonth(), alignedStart.getDate());
             const targetUTC = Date.UTC(target.getFullYear(), target.getMonth(), target.getDate());
             const diffDays = Math.floor((targetUTC - startUTC) / (1000 * 60 * 60 * 24));
-            const weekNum = Math.floor(diffDays / 7) + 1;
+            const diffWeeks = Math.floor(diffDays / 7);
+            // Skip Week 0 so pre-shooting matches official production Rétro-Planning (Semaine -1 precedes Semaine 1)
+            const weekNum = diffWeeks < 0 ? diffWeeks : diffWeeks + 1;
 
             const weekStart = new Date(alignedStart);
-            weekStart.setDate(alignedStart.getDate() + (weekNum - 1) * 7);
+            weekStart.setDate(alignedStart.getDate() + diffWeeks * 7);
             const weekEnd = new Date(weekStart);
             weekEnd.setDate(weekStart.getDate() + 6);
 
@@ -90,35 +555,35 @@ export const RenfortsWidget: React.FC = () => {
                 week: weekNum,
                 label: `Semaine ${weekNum} (${weekStart.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })} - ${weekEnd.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })})`,
                 key: `S${weekNum}`,
-                start: weekStart // Return start date
+                start: weekStart // Return start date (local midnight)
             };
         }
 
         // 2. Fallback to ISO Week
-        d = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
-        d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
-        const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
-        const weekNo = Math.ceil((((d.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+        const utcDate = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+        utcDate.setUTCDate(utcDate.getUTCDate() + 4 - (utcDate.getUTCDay() || 7));
+        const yearStart = new Date(Date.UTC(utcDate.getUTCFullYear(), 0, 1));
+        const weekNo = Math.ceil((((utcDate.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
 
-        // Calculate ISO Week dates
-        const simple = new Date(Date.UTC(d.getUTCFullYear(), 0, 1 + (weekNo - 1) * 7));
-        const dow = simple.getUTCDay();
-        const monday = simple;
-        if (dow <= 4) monday.setUTCDate(simple.getUTCDate() - simple.getUTCDay() + 1);
-        else monday.setUTCDate(simple.getUTCDate() + 8 - simple.getUTCDay());
+        // Calculate ISO Week dates in local time
+        const simple = new Date(utcDate.getUTCFullYear(), 0, 1 + (weekNo - 1) * 7);
+        const dow = simple.getDay();
+        const monday = new Date(simple);
+        if (dow <= 4) monday.setDate(simple.getDate() - simple.getDay() + 1);
+        else monday.setDate(simple.getDate() + 8 - simple.getDay());
         const sunday = new Date(monday);
-        sunday.setUTCDate(monday.getUTCDate() + 6);
+        sunday.setDate(monday.getDate() + 6);
 
         return {
             week: weekNo,
             label: `Semaine ${weekNo} (${monday.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })} - ${sunday.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' })})`,
-            key: `${d.getUTCFullYear()}-${weekNo}`,
-            start: monday // Return start date
+            key: `${utcDate.getUTCFullYear()}-${weekNo}`,
+            start: monday // Return start date (local midnight)
         };
     };
 
     const groupedByWeek = useMemo(() => {
-        const groups: Record<string, { label: string, count: number, pendingCount: number, days: string[], start: Date }> = {};
+        const groups: Record<string, { label: string, count: number, pendingCount: number, days: string[], start: Date, reasons: { text: string; range?: string }[] }> = {};
 
         // Find range of existing reinforcements
         const allDates = (project.reinforcements || []).map(r => r.date).sort();
@@ -126,7 +591,7 @@ export const RenfortsWidget: React.FC = () => {
 
         // Populate weeks
         (project.reinforcements || []).forEach(r => {
-            const d = new Date(r.date);
+            const d = parseLocalDate(r.date);
             const { key, label, start } = getWeekInfo(d);
 
             if (!groups[key]) {
@@ -135,12 +600,26 @@ export const RenfortsWidget: React.FC = () => {
                     count: 0,
                     pendingCount: 0,
                     days: [],
-                    start // Store start date
+                    start, // Store start date
+                    reasons: []
                 };
             }
             const staffList = getStaffList(r);
             groups[key].count += staffList.length;
             groups[key].pendingCount += staffList.filter(s => s.validationStatus === 'PENDING').length;
+            staffList.forEach(s => {
+                const baseReason = getRenfortReasonLabel(s);
+                const rangeInfo = formatDateRangeInfo(r.date, s.endDate);
+                const range = rangeInfo?.shortLabel;
+                if (
+                    baseReason &&
+                    !groups[key].reasons.some(
+                        existing => existing.text.toLowerCase() === baseReason.toLowerCase() && (existing.range || '') === (range || '')
+                    )
+                ) {
+                    groups[key].reasons.push({ text: baseReason, range });
+                }
+            });
             if (!groups[key].days.includes(r.date)) groups[key].days.push(r.date);
         });
 
@@ -156,35 +635,170 @@ export const RenfortsWidget: React.FC = () => {
     };
 
 
-    // --- Department View State (Standard) ---
-    const [selectedDate, setSelectedDate] = useState(new Date());
+    // --- Department View State (Monthly Calendar, styled like RetroPlanningCalendar) ---
+    const WEEKDAYS_FR = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim'];
+    const MONTHS_FR = [
+        'Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
+        'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'
+    ];
+    const MONTHS_SHORT_FR = [
+        'Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin',
+        'Juil', 'Aoû', 'Sep', 'Oct', 'Nov', 'Déc'
+    ];
 
-    const getWeekDays = (date: Date) => {
-        const start = new Date(date);
-        const day = start.getDay();
-        const diff = start.getDate() - day + (day === 0 ? -6 : 1);
-        start.setDate(diff);
-        const days = [];
-        for (let i = 0; i < 7; i++) {
-            const d = new Date(start);
-            d.setDate(start.getDate() + i);
-            days.push(d);
+    const todayIso = useMemo(() => toLocalDateStr(new Date()), []);
+    const [calendarMonth, setCalendarMonth] = useState<{ year: number; month: number }>(() => {
+        const now = new Date();
+        return { year: now.getFullYear(), month: now.getMonth() };
+    });
+    const [selectedCalendarDay, setSelectedCalendarDay] = useState<string>(() => toLocalDateStr(new Date()));
+    const hasAutoFocusedCalendarRef = React.useRef<boolean>(false);
+
+    const shiftCalendarMonth = (delta: number) => {
+        setCalendarMonth((prev) => {
+            let m = prev.month + delta;
+            let y = prev.year;
+            while (m > 11) {
+                m -= 12;
+                y += 1;
+            }
+            while (m < 0) {
+                m += 12;
+                y -= 1;
+            }
+            return { year: y, month: m };
+        });
+    };
+
+    const jumpToCalendarDate = (iso: string) => {
+        const [y, m] = iso.split('-').map(Number);
+        if (!y || !m) return;
+        setCalendarMonth({ year: y, month: m - 1 });
+        setSelectedCalendarDay(iso);
+    };
+
+    // Calendar filter: 'ALL' (Vue Calendrier globale, all depts) or a specific department (Gérer mes Renforts)
+    const [calendarDeptFilter, setCalendarDeptFilter] = useState<string>('ALL');
+    const effectiveCalendarFilter =
+        user?.department === 'PRODUCTION'
+            ? (calendarDeptFilter === 'ALL' ? 'ALL' : activeManageDept)
+            : activeManageDept;
+
+    // Flat list of reinforcement entries for the calendar (ALL depts in Vue Calendrier, or activeManageDept in Gérer mes Renforts)
+    const deptRenfortEntries = useMemo(() => {
+        const list: { rein: Reinforcement; staff: ReinforcementDetail; startDate: string; endDate: string }[] = [];
+        (project.reinforcements || []).forEach((r) => {
+            if (effectiveCalendarFilter !== 'ALL' && r.department !== effectiveCalendarFilter) return;
+            getStaffList(r).forEach((s) => {
+                const end = s.endDate && s.endDate >= r.date ? s.endDate : r.date;
+                list.push({ rein: r, staff: s, startDate: r.date, endDate: end });
+            });
+        });
+        return list.sort((a, b) => a.startDate.localeCompare(b.startDate));
+    }, [project.reinforcements, effectiveCalendarFilter]);
+
+    // Auto-focus calendar on the first upcoming renfort's month when entering the calendar view
+    React.useEffect(() => {
+        if (viewMode === 'OVERVIEW' || viewMode === 'VALIDATION') {
+            hasAutoFocusedCalendarRef.current = false;
+            return;
         }
-        return days;
-    };
-    const days = getWeekDays(selectedDate);
-    const weekStart = days[0];
+        if (hasAutoFocusedCalendarRef.current || deptRenfortEntries.length === 0) return;
+        const nextUpcoming =
+            deptRenfortEntries.find((e) => e.endDate >= todayIso) || deptRenfortEntries[0];
+        if (nextUpcoming) {
+            jumpToCalendarDate(nextUpcoming.startDate);
+            hasAutoFocusedCalendarRef.current = true;
+        }
+    }, [viewMode, deptRenfortEntries, todayIso]);
 
-    const changeWeek = (direction: 'prev' | 'next') => {
-        const newDate = new Date(selectedDate);
-        newDate.setDate(newDate.getDate() + (direction === 'next' ? 7 : -7));
-        setSelectedDate(newDate);
-    };
+    // Quick-jump month pills for months containing renforts
+    const renfortMonths = useMemo(() => {
+        const map = new Map<string, { year: number; month: number; count: number; hasPending: boolean }>();
+        deptRenfortEntries.forEach((entry) => {
+            const [sy, sm] = entry.startDate.split('-').map(Number);
+            const [ey, em] = entry.endDate.split('-').map(Number);
+            if (!sy || !sm) return;
+            let y = sy;
+            let m = sm - 1;
+            const endY = ey || sy;
+            const endM = (em || sm) - 1;
+            let guard = 0;
+            while ((y < endY || (y === endY && m <= endM)) && guard < 24) {
+                const key = `${y}-${m}`;
+                const existing = map.get(key) || { year: y, month: m, count: 0, hasPending: false };
+                existing.count += 1;
+                if (entry.staff.validationStatus === 'PENDING') existing.hasPending = true;
+                map.set(key, existing);
+                m += 1;
+                if (m > 11) {
+                    m = 0;
+                    y += 1;
+                }
+                guard += 1;
+            }
+        });
+        return Array.from(map.values()).sort((a, b) =>
+            a.year !== b.year ? a.year - b.year : a.month - b.month
+        );
+    }, [deptRenfortEntries]);
+
+    // PDT shooting day overlay (J1, J2...)
+    const pdtByDate = useMemo(() => {
+        const map: Record<string, { dayNumber?: number; location?: string; type?: string }> = {};
+        const sorted = [...(project.pdtDays || [])].sort((a, b) => a.date.localeCompare(b.date));
+        let shootCounter = 0;
+        sorted.forEach((d) => {
+            if (!d.date) return;
+            const isShoot = d.type === 'SHOOT';
+            if (isShoot) shootCounter += 1;
+            map[d.date] = {
+                dayNumber: isShoot ? shootCounter : undefined,
+                location: d.linkedLocation || d.location,
+                type: d.type
+            };
+        });
+        return map;
+    }, [project.pdtDays]);
+
+    // Monthly grid weeks (Mon -> Sun)
+    const calendarWeeks = useMemo(() => {
+        const { year, month } = calendarMonth;
+        const firstDay = new Date(year, month, 1);
+        const lastDay = new Date(year, month + 1, 0);
+
+        const startOffset = (firstDay.getDay() + 6) % 7;
+        const gridStart = new Date(year, month, 1 - startOffset);
+
+        const endOffset = (7 - ((lastDay.getDay() + 6) % 7) - 1 + 7) % 7;
+        const gridEnd = new Date(year, month, lastDay.getDate() + endOffset);
+
+        const weeks: { iso: string; day: number; inMonth: boolean }[][] = [];
+        const cursor = new Date(gridStart);
+        while (cursor <= gridEnd) {
+            const week: { iso: string; day: number; inMonth: boolean }[] = [];
+            for (let i = 0; i < 7; i++) {
+                week.push({
+                    iso: toLocalDateStr(cursor),
+                    day: cursor.getDate(),
+                    inMonth: cursor.getMonth() === month
+                });
+                cursor.setDate(cursor.getDate() + 1);
+            }
+            weeks.push(week);
+        }
+        return weeks;
+    }, [calendarMonth]);
+
+    const getDeptEntriesForDate = (iso: string) =>
+        deptRenfortEntries.filter((e) => isRenfortActiveOnDate(iso, e.startDate, e.endDate));
 
     const [newName, setNewName] = useState('');
     const [newPhone, setNewPhone] = useState('');
     const [newEmail, setNewEmail] = useState('');
     const [newRole, setNewRole] = useState(''); // Added
+    const [newEndDate, setNewEndDate] = useState('');
+    const [newPosteSlots, setNewPosteSlots] = useState<ReinforcementMember[]>([]);
     const [showAdvancedRenfort, setShowAdvancedRenfort] = useState(false);
     const [linkedSequenceId, setLinkedSequenceId] = useState(''); // Added
     const [linkedLocation, setLinkedLocation] = useState(''); // Added
@@ -199,6 +813,14 @@ export const RenfortsWidget: React.FC = () => {
         DEMONTAGE: number;
     }>({ PRELIGHT: 1, DEMONTAGE: 1 });
     const [addingToDate, setAddingToDate] = useState<string | null>(null);
+
+    const openAddRenfortModal = (dateStr: string) => {
+        const targetDept = activeManageDept;
+        setNewTargetDept(targetDept);
+        setNewEndDate('');
+        setNewPosteSlots(createDefaultSlots(`new_${Date.now()}`, targetDept));
+        setAddingToDate(dateStr);
+    };
 
     const getReinforcements = (dateStr: string, dept: string) => {
         // Global Visibility Logic:
@@ -227,9 +849,74 @@ export const RenfortsWidget: React.FC = () => {
         toast.success("Renfort validé");
     };
 
+    const handleToggleValidation = async (
+        staffItem: ReinforcementDetail,
+        dateStr?: string,
+        dept?: string
+    ) => {
+        if (user?.department !== 'PRODUCTION') return;
+        const nextStatus: 'APPROVED' | 'PENDING' =
+            staffItem.validationStatus === 'APPROVED' ? 'PENDING' : 'APPROVED';
+        await persistStaffUpdate(
+            { ...staffItem, validationStatus: nextStatus },
+            nextStatus === 'APPROVED' ? 'Renfort validé' : 'Renfort repassé en « À valider »',
+            dateStr,
+            dept
+        );
+    };
+
+    const renderValidationBadge = (
+        staffItem: ReinforcementDetail,
+        dateStr?: string,
+        dept?: string,
+        showWhenUnset: boolean = false
+    ) => {
+        const status = staffItem.validationStatus;
+        if (!status && !showWhenUnset) return null;
+
+        const isProd = user?.department === 'PRODUCTION';
+        const isPending = status === 'PENDING';
+        const isApproved = status === 'APPROVED';
+
+        const label = isPending ? 'À valider' : isApproved ? 'Validé' : 'Définir « À valider »';
+        const baseClasses = isPending
+            ? 'bg-orange-500/20 text-orange-300 border-orange-500/30'
+            : isApproved
+                ? 'bg-green-500/20 text-green-300 border-green-500/30'
+                : 'bg-slate-700/60 text-slate-300 border-slate-600';
+        const hoverClasses = isPending
+            ? 'hover:bg-orange-500/35 hover:border-orange-400/60'
+            : isApproved
+                ? 'hover:bg-green-500/35 hover:border-green-400/60'
+                : 'hover:bg-slate-600/80';
+
+        if (isProd) {
+            return (
+                <button
+                    type="button"
+                    onClick={(e) => {
+                        e.stopPropagation();
+                        handleToggleValidation(staffItem, dateStr, dept);
+                    }}
+                    title={isApproved ? 'Cliquer pour repasser en « À valider »' : 'Cliquer pour valider ce renfort'}
+                    className={`pointer-events-auto text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded border shrink-0 cursor-pointer transition-colors ${baseClasses} ${hoverClasses}`}
+                >
+                    {label}
+                </button>
+            );
+        }
+
+        if (!status) return null;
+        return (
+            <span className={`text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded border shrink-0 ${baseClasses}`}>
+                {label}
+            </span>
+        );
+    };
+
     const handleAddReinforcement = async (inputDateStr: string | null, keepOpen: boolean = false) => {
         if (!newName.trim()) return;
-        const targetDept = user?.department === 'PRODUCTION' ? currentDept : user?.department;
+        const targetDept = user?.department === 'PRODUCTION' ? (newTargetDept || activeManageDept) : user?.department;
         if (!targetDept) return;
 
         // 1. Resolve Dates & Offsets
@@ -276,8 +963,8 @@ export const RenfortsWidget: React.FC = () => {
             }
 
             if (locDays.length > 0) {
-                const firstDay = new Date(locDays[0].date);
-                const lastDay = new Date(locDays[locDays.length - 1].date);
+                const firstDay = parseLocalDate(locDays[0].date);
+                const lastDay = parseLocalDate(locDays[locDays.length - 1].date);
 
                 // 1. Handle PRELIGHT
                 if (selectedPhases.PRELIGHT) {
@@ -286,7 +973,7 @@ export const RenfortsWidget: React.FC = () => {
                         const d = new Date(firstDay);
                         d.setDate(d.getDate() - i);
                         targetEntries.push({
-                            date: d.toISOString().split('T')[0],
+                            date: toLocalDateStr(d),
                             offset: -i,
                             refPoint: 'START',
                             type: 'PRELIGHT'
@@ -301,7 +988,7 @@ export const RenfortsWidget: React.FC = () => {
                         const d = new Date(lastDay);
                         d.setDate(d.getDate() + i);
                         targetEntries.push({
-                            date: d.toISOString().split('T')[0],
+                            date: toLocalDateStr(d),
                             offset: i,
                             refPoint: 'END',
                             type: 'DEMONTAGE'
@@ -316,7 +1003,7 @@ export const RenfortsWidget: React.FC = () => {
                 if (!selectedPhases.PRELIGHT && !selectedPhases.DEMONTAGE) {
                     // SHOOTING - Default behavior if nothing checked but location linked
                     if (inputDateStr) {
-                        const d = new Date(inputDateStr);
+                        const d = parseLocalDate(inputDateStr);
                         const diffTime = d.getTime() - firstDay.getTime();
                         const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
                         targetEntries.push({
@@ -350,12 +1037,25 @@ export const RenfortsWidget: React.FC = () => {
                 const existing = (project.reinforcements || []).find(r => r.date === dateStr && r.department === targetDept);
                 let currentStaff = existing ? getStaffList(existing) : [];
 
+                const preparedSlots = newPosteSlots
+                    .filter(slot => (slot.role || '').trim() || (slot.name || '').trim())
+                    .map((slot, idx) => sanitizeMember({
+                        ...slot,
+                        id: `slot_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`
+                    }));
+
                 const newStaffEntries: ReinforcementDetail[] = namesToAdd.map(name => ({
                     id: `staff_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
                     name: name,
                     phone: newPhone.trim(),
                     email: newEmail.trim(),
                     role: newRole.trim(),
+                    ...(newEndDate && newEndDate > dateStr ? { endDate: newEndDate } : {}),
+                    members: preparedSlots.map((slot, idx) => ({
+                        ...slot,
+                        id: `slot_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`
+                    })),
+                    slotsInitialized: true,
                     linkedSequenceId: linkedSequenceId || null,
                     ...(linkedLocation ? { linkedLocation } : {}),
                     ...(entry.type ? { linkType: entry.type } : {}),
@@ -388,10 +1088,12 @@ export const RenfortsWidget: React.FC = () => {
                 setNewPhone('');
                 setNewEmail('');
                 setNewRole('');
+                setNewPosteSlots(createDefaultSlots(`new_${Date.now()}`, targetDept as string));
                 // Do NOT clear linkedLocation, selectedPhases, durations, linkedSequenceId, addingToDate
             } else {
                 // Reset All
-                setNewName(''); setNewPhone(''); setNewEmail(''); setNewRole('');
+                setNewName(''); setNewPhone(''); setNewEmail(''); setNewRole(''); setNewEndDate('');
+                setNewPosteSlots([]);
                 setLinkedSequenceId(''); setLinkedLocation(''); setLocationScope('week');
                 setSelectedPhases({ PRELIGHT: false, DEMONTAGE: false });
                 setDurations({ PRELIGHT: 1, DEMONTAGE: 1 });
@@ -440,7 +1142,7 @@ export const RenfortsWidget: React.FC = () => {
         // 1. Flatten Data
         const rows: any[] = [];
         reinforcements.forEach(r => {
-            const d = new Date(r.date);
+            const d = parseLocalDate(r.date);
             const info = getWeekInfo(d);
             const staff = getStaffList(r);
             staff.forEach(s => {
@@ -450,9 +1152,9 @@ export const RenfortsWidget: React.FC = () => {
                             weekLabel: info.label,
                             weekKey: info.key,
                             weekStart: info.start.getTime(),
-                            date: r.date,
+                            date: s.endDate && s.endDate > r.date ? `${r.date} → ${s.endDate}` : r.date,
                             dept: r.department,
-                            name: `${s.name} — ${m.name}`,
+                            name: m.name ? `${s.name} — ${m.name}` : `${s.name} — À pourvoir`,
                             role: m.role || s.role || '',
                             phone: m.phone || '',
                             email: m.email || ''
@@ -463,7 +1165,7 @@ export const RenfortsWidget: React.FC = () => {
                         weekLabel: info.label,
                         weekKey: info.key, // for debug/grouping
                         weekStart: info.start.getTime(), // For sorting!
-                        date: r.date,
+                        date: s.endDate && s.endDate > r.date ? `${r.date} → ${s.endDate}` : r.date,
                         dept: r.department,
                         name: s.name,
                         role: s.role || '', // Added
@@ -474,9 +1176,9 @@ export const RenfortsWidget: React.FC = () => {
             });
         });
 
-        // 2. Sort: Week Start DESC (Recent first) > Date ASC > Dept ASC
+        // 2. Sort: Chronological (Week Start ASC > Date ASC > Dept ASC)
         rows.sort((a, b) => {
-            if (a.weekStart !== b.weekStart) return b.weekStart - a.weekStart;
+            if (a.weekStart !== b.weekStart) return a.weekStart - b.weekStart;
             if (a.date !== b.date) return a.date.localeCompare(b.date);
             return a.dept.localeCompare(b.dept);
         });
@@ -511,22 +1213,74 @@ export const RenfortsWidget: React.FC = () => {
     };
 
     const [viewingStaff, setViewingStaff] = useState<ReinforcementDetail | null>(null);
+    const [viewingDept, setViewingDept] = useState<string>('');
+    const [viewingDate, setViewingDate] = useState<string>('');
     const [isEditingMainContact, setIsEditingMainContact] = useState(false);
-    const [editMainForm, setEditMainForm] = useState({ name: '', role: '', phone: '', email: '' });
+    const [editMainForm, setEditMainForm] = useState({ name: '', role: '', phone: '', email: '', department: '', date: '', endDate: '' });
     const [isAddingMember, setIsAddingMember] = useState(false);
     const [memberForm, setMemberForm] = useState({ name: '', role: '', phone: '', email: '' });
+    const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
+    const [editMemberForm, setEditMemberForm] = useState({ name: '', role: '', phone: '', email: '' });
+
+    const openViewingModal = (
+        staff: ReinforcementDetail,
+        dept?: string,
+        options?: { editSlot?: ReinforcementMember; startAddingPoste?: boolean; startEditingMain?: boolean }
+    ) => {
+        const parent = (project.reinforcements || []).find(r => getStaffList(r).some(s => s.id === staff.id));
+        const resolvedDept = dept || parent?.department || (currentDept as string) || '';
+        const resolvedDate = parent?.date || '';
+        setViewingStaff(staff);
+        setViewingDept(resolvedDept as string);
+        setViewingDate(resolvedDate);
+        if (options?.startEditingMain) {
+            setEditMainForm({
+                name: staff.name || '',
+                role: staff.role || '',
+                phone: staff.phone || '',
+                email: staff.email || '',
+                department: resolvedDept as string,
+                date: resolvedDate,
+                endDate: staff.endDate || ''
+            });
+            setIsEditingMainContact(true);
+            setEditingMemberId(null);
+            setIsAddingMember(false);
+            return;
+        }
+        setIsEditingMainContact(false);
+        if (options?.editSlot) {
+            setEditingMemberId(options.editSlot.id);
+            setEditMemberForm({
+                name: options.editSlot.name || '',
+                role: options.editSlot.role || '',
+                phone: options.editSlot.phone || '',
+                email: options.editSlot.email || ''
+            });
+            setIsAddingMember(false);
+        } else {
+            setEditingMemberId(null);
+            setIsAddingMember(Boolean(options?.startAddingPoste));
+        }
+    };
 
     const closeViewingModal = () => {
         setViewingStaff(null);
+        setViewingDept('');
+        setViewingDate('');
         setIsEditingMainContact(false);
         setIsAddingMember(false);
+        setEditingMemberId(null);
         setMemberForm({ name: '', role: '', phone: '', email: '' });
     };
 
-    const persistViewingStaff = async (updatedItem: ReinforcementDetail, successMsg: string) => {
-        const parent = (project.reinforcements || []).find(r =>
-            getStaffList(r).some(s => s.id === updatedItem.id)
-        );
+    const persistStaffUpdate = async (updatedItem: ReinforcementDetail, successMsg?: string, explicitDate?: string, explicitDept?: string) => {
+        const parent = (project.reinforcements || []).find(r => {
+            if (explicitDate && explicitDept) {
+                return r.date === explicitDate && r.department === explicitDept && getStaffList(r).some(s => s.id === updatedItem.id);
+            }
+            return getStaffList(r).some(s => s.id === updatedItem.id);
+        });
         if (!parent) {
             toast.error('Impossible de retrouver ce renfort en base.');
             return;
@@ -534,56 +1288,280 @@ export const RenfortsWidget: React.FC = () => {
         const updatedStaff = getStaffList(parent).map(s =>
             s.id === updatedItem.id ? updatedItem : s
         );
-        await addReinforcement({ ...parent, staff: updatedStaff });
-        setViewingStaff(updatedItem);
-        toast.success(successMsg);
+        const cleanedParent: Reinforcement = { ...parent, staff: updatedStaff };
+        if ((cleanedParent as any).names) delete (cleanedParent as any).names;
+        await updateReinforcement(cleanedParent);
+        if (viewingStaff && viewingStaff.id === updatedItem.id) {
+            setViewingStaff(updatedItem);
+        }
+        if (successMsg) toast.success(successMsg);
     };
 
     const handleSaveMainContact = async () => {
         if (!viewingStaff || !editMainForm.name.trim()) return;
-        await persistViewingStaff(
-            {
-                ...viewingStaff,
-                name: editMainForm.name.trim(),
-                role: editMainForm.role.trim(),
-                phone: editMainForm.phone.trim(),
-                email: editMainForm.email.trim()
-            },
-            'Fiche mise à jour !'
-        );
+        const targetDept =
+            user?.department === 'PRODUCTION' && editMainForm.department
+                ? editMainForm.department
+                : viewingDept;
+        const targetDate = editMainForm.date || viewingDate;
+        const cleanEndDate =
+            editMainForm.endDate && targetDate && editMainForm.endDate > targetDate
+                ? editMainForm.endDate
+                : '';
+
+        const { endDate: _prevEndDate, ...restViewing } = viewingStaff;
+        const baseUpdated: ReinforcementDetail = {
+            ...restViewing,
+            name: editMainForm.name.trim(),
+            role: editMainForm.role.trim(),
+            phone: editMainForm.phone.trim(),
+            email: editMainForm.email.trim(),
+            ...(cleanEndDate ? { endDate: cleanEndDate } : {})
+        };
+
+        const deptChanged = Boolean(user?.department === 'PRODUCTION' && targetDept && viewingDept && targetDept !== viewingDept);
+        const dateChanged = Boolean(targetDate && viewingDate && targetDate !== viewingDate);
+
+        // If department or start date changed, move the reinforcement cleanly to the target (date, dept) document
+        if (deptChanged || dateChanged) {
+            const parent = (project.reinforcements || []).find(r =>
+                r.department === viewingDept &&
+                (!viewingDate || r.date === viewingDate) &&
+                getStaffList(r).some(s => s.id === viewingStaff.id)
+            );
+            if (!parent) {
+                toast.error('Impossible de retrouver ce renfort en base.');
+                return;
+            }
+
+            const existingSlots = viewingStaff.members || [];
+            const allEmpty = existingSlots.length > 0 && existingSlots.every(m => !(m.name || '').trim() && !(m.phone || '').trim() && !(m.email || '').trim());
+            const updatedItem: ReinforcementDetail = deptChanged && allEmpty
+                ? {
+                    ...baseUpdated,
+                    members: createDefaultSlots(viewingStaff.id, targetDept).map(sanitizeMember),
+                    slotsInitialized: true
+                }
+                : baseUpdated;
+
+            const destDate = targetDate || parent.date;
+            const destDept = targetDept || (parent.department as string);
+            const destRein = (project.reinforcements || []).find(
+                r => r.date === destDate && r.department === destDept
+            );
+            if (destRein) {
+                const destStaff = getStaffList(destRein);
+                const updatedDest: Reinforcement = { ...destRein, staff: [...destStaff, updatedItem] };
+                if ((updatedDest as any).names) delete (updatedDest as any).names;
+                await updateReinforcement(updatedDest);
+            } else {
+                const newDest: Reinforcement = {
+                    id: `${destDate}_${destDept}`,
+                    date: destDate,
+                    department: destDept as any,
+                    staff: [updatedItem]
+                };
+                await addReinforcement(newDest);
+            }
+
+            const remainingSourceStaff = getStaffList(parent).filter(s => s.id !== viewingStaff.id);
+            if (remainingSourceStaff.length === 0) {
+                await deleteReinforcement(parent.id);
+            } else {
+                const updatedSource: Reinforcement = { ...parent, staff: remainingSourceStaff };
+                if ((updatedSource as any).names) delete (updatedSource as any).names;
+                await updateReinforcement(updatedSource);
+            }
+
+            setViewingDept(destDept);
+            setViewingDate(destDate);
+            setViewingStaff(updatedItem);
+            setIsEditingMainContact(false);
+            toast.success(deptChanged ? `Renfort déplacé vers ${destDept} !` : 'Dates mises à jour !');
+            return;
+        }
+
+        await persistStaffUpdate(baseUpdated, 'Fiche mise à jour !', viewingDate || undefined, viewingDept || undefined);
         setIsEditingMainContact(false);
     };
 
     const handleAddTeamMember = async () => {
-        if (!viewingStaff || !memberForm.name.trim()) return;
-        const newMember: ReinforcementMember = {
+        if (!viewingStaff || (!memberForm.role.trim() && !memberForm.name.trim())) return;
+        const currentSlots = getEffectiveSlots(viewingStaff, viewingDept);
+        const newMember: ReinforcementMember = sanitizeMember({
             id: `mem_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             name: memberForm.name.trim(),
-            role: memberForm.role.trim(),
+            role: memberForm.role.trim() || `${currentSlots.length + 1}ème poste`,
             phone: memberForm.phone.trim(),
             email: memberForm.email.trim()
-        };
-        const updatedMembers = [...(viewingStaff.members || []), newMember];
-        await persistViewingStaff(
-            { ...viewingStaff, members: updatedMembers },
-            `${newMember.name} ajouté(e) à l'équipe !`
+        });
+        const updatedMembers = [...currentSlots.map(sanitizeMember), newMember];
+        await persistStaffUpdate(
+            { ...viewingStaff, members: updatedMembers, slotsInitialized: true },
+            `Poste « ${newMember.role || newMember.name} » ajouté !`
         );
         setMemberForm({ name: '', role: '', phone: '', email: '' });
         setIsAddingMember(false);
     };
 
-    const handleRemoveTeamMember = async (memberId: string) => {
-        if (!viewingStaff) return;
-        const updatedMembers = (viewingStaff.members || []).filter(m => m.id !== memberId);
-        await persistViewingStaff(
-            { ...viewingStaff, members: updatedMembers },
-            'Personne retirée de la liste.'
+    const handleSaveEditedSlot = async () => {
+        if (!viewingStaff || !editingMemberId) return;
+        const currentSlots = getEffectiveSlots(viewingStaff, viewingDept);
+        const updatedMembers = currentSlots.map(m =>
+            m.id === editingMemberId
+                ? sanitizeMember({
+                    id: m.id,
+                    name: editMemberForm.name,
+                    role: editMemberForm.role || m.role || '',
+                    phone: editMemberForm.phone,
+                    email: editMemberForm.email
+                })
+                : sanitizeMember(m)
+        );
+        await persistStaffUpdate(
+            { ...viewingStaff, members: updatedMembers, slotsInitialized: true },
+            'Poste mis à jour !'
+        );
+        setEditingMemberId(null);
+    };
+
+    const handleRemovePosteSlot = async (
+        staffItem: ReinforcementDetail,
+        dept: string,
+        slotId: string,
+        dateStr?: string
+    ) => {
+        const currentSlots = getEffectiveSlots(staffItem, dept);
+        const target = currentSlots.find(m => m.id === slotId);
+        if (!target) return;
+
+        const hasFilledInfo = Boolean((target.name || '').trim() || (target.phone || '').trim() || (target.email || '').trim());
+        if (hasFilledInfo && !window.confirm(`Supprimer le poste « ${target.role || target.name} » (${target.name}) ?`)) {
+            return;
+        }
+
+        const updatedMembers = currentSlots
+            .filter(m => m.id !== slotId)
+            .map(sanitizeMember);
+
+        await persistStaffUpdate(
+            { ...staffItem, members: updatedMembers, slotsInitialized: true },
+            `Poste « ${target.role || target.name || 'poste'} » supprimé.`,
+            dateStr,
+            dept
+        );
+        if (editingMemberId === slotId) {
+            setEditingMemberId(null);
+        }
+    };
+
+    const handleResetDefaultSlots = async (staffItem: ReinforcementDetail, dept: string, dateStr?: string) => {
+        const defaults = createDefaultSlots(staffItem.id, dept).map(sanitizeMember);
+        await persistStaffUpdate(
+            { ...staffItem, members: defaults, slotsInitialized: true },
+            'Cases 1er / 2nd / 3ème réinitialisées.',
+            dateStr,
+            dept
+        );
+    };
+
+    // Inline poste boxes grid rendered directly inside each renfort card in the Overview
+    const renderPosteSlotsGrid = (
+        s: ReinforcementDetail,
+        dateStr: string,
+        dept: string,
+        variant: 'amber' | 'indigo' | 'red'
+    ) => {
+        const slots = getEffectiveSlots(s, dept);
+        const boxStyles =
+            variant === 'amber'
+                ? 'bg-amber-950/40 border-amber-700/40 hover:border-amber-500/70'
+                : variant === 'red'
+                    ? 'bg-red-950/40 border-red-700/40 hover:border-red-500/70'
+                    : 'bg-cinema-900/75 border-slate-600/70 hover:border-indigo-400/70';
+        const roleBadgeStyles =
+            variant === 'amber'
+                ? 'text-amber-300'
+                : variant === 'red'
+                    ? 'text-red-300'
+                    : 'text-indigo-300';
+
+        return (
+            <div className="mt-2.5 pt-2.5 border-t border-white/10 space-y-2 min-w-0 w-full" onClick={e => e.stopPropagation()}>
+                {slots.length > 0 ? (
+                    <div className="grid grid-cols-[repeat(auto-fit,minmax(130px,1fr))] gap-2 w-full min-w-0">
+                        {slots.map(slot => {
+                            const isFilled = Boolean((slot.name || '').trim());
+                            return (
+                                <div
+                                    key={slot.id}
+                                    onClick={() => openViewingModal(s, dept, { editSlot: slot })}
+                                    className={`${boxStyles} rounded-lg border px-2.5 py-2 transition-colors cursor-pointer flex items-start justify-between gap-1.5 min-w-0`}
+                                    title={isFilled ? `Cliquer pour modifier ${slot.role || 'ce poste'}` : `Cliquer pour renseigner ${slot.role || 'ce poste'}`}
+                                >
+                                    <div className="min-w-0 flex-1">
+                                        <div className={`text-[11px] font-bold uppercase tracking-wide truncate ${roleBadgeStyles}`}>
+                                            {slot.role || 'Poste'}
+                                        </div>
+                                        {isFilled ? (
+                                            <>
+                                                <div className="text-xs font-semibold text-white truncate mt-0.5">{slot.name}</div>
+                                                {slot.phone && (
+                                                    <div className="text-[11px] text-slate-400 truncate">{slot.phone}</div>
+                                                )}
+                                            </>
+                                        ) : (
+                                            <div className="text-[11px] text-slate-400 italic mt-0.5 truncate">
+                                                À pourvoir
+                                            </div>
+                                        )}
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={(e) => {
+                                            e.stopPropagation();
+                                            handleRemovePosteSlot(s, dept, slot.id, dateStr);
+                                        }}
+                                        className="p-1 text-slate-400 hover:text-red-400 hover:bg-red-500/10 rounded transition-colors shrink-0"
+                                        title={`Supprimer le poste ${slot.role || ''} si pas besoin`}
+                                    >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                </div>
+                            );
+                        })}
+                    </div>
+                ) : (
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400 italic">
+                        <span>Aucun poste détaillé sur ce renfort.</span>
+                        <button
+                            type="button"
+                            onClick={() => handleResetDefaultSlots(s, dept, dateStr)}
+                            className="text-indigo-300 hover:text-indigo-200 not-italic font-medium underline"
+                        >
+                            Remettre 1er / 2nd / 3ème
+                        </button>
+                    </div>
+                )}
+
+                <div className="flex items-center justify-end">
+                    <button
+                        type="button"
+                        onClick={() => openViewingModal(s, dept, { startAddingPoste: true })}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/10 rounded transition-colors"
+                    >
+                        <Plus className="h-3 w-3" />
+                        Ajouter un poste
+                    </button>
+                </div>
+            </div>
         );
     };
 
     const renderStaffDetailsModal = () => {
         if (!viewingStaff) return null;
-        const members = viewingStaff.members || [];
+        const slots = getEffectiveSlots(viewingStaff, viewingDept);
+        const filledCount = slots.filter(m => Boolean((m.name || '').trim())).length;
         return (
             <div
                 className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
@@ -595,9 +1573,15 @@ export const RenfortsWidget: React.FC = () => {
                 >
                     <div className="flex justify-between items-start gap-3">
                         <div className="min-w-0">
-                            <h3 className="text-xl font-bold text-white truncate">{viewingStaff.name}</h3>
+                            <div className="flex items-center gap-2 flex-wrap">
+                                <h3 className="text-xl font-bold text-white truncate">{viewingStaff.name}</h3>
+                                {renderValidationBadge(viewingStaff, viewingDate || undefined, viewingDept || undefined, true)}
+                                {viewingDate && renderDateRangePill(viewingDate, viewingStaff.endDate)}
+                            </div>
                             <p className="text-sm text-slate-400">
-                                {members.length > 0 ? `Équipe renfort · ${members.length} personne${members.length > 1 ? 's' : ''}` : 'Détails du renfort'}
+                                {slots.length > 0
+                                    ? `${slots.length} poste${slots.length > 1 ? 's' : ''} prévu${slots.length > 1 ? 's' : ''} · ${filledCount} renseigné${filledCount > 1 ? 's' : ''}`
+                                    : 'Détails du renfort'}
                             </p>
                         </div>
                         <div className="flex items-center gap-1.5">
@@ -607,7 +1591,10 @@ export const RenfortsWidget: React.FC = () => {
                                         name: viewingStaff.name || '',
                                         role: viewingStaff.role || '',
                                         phone: viewingStaff.phone || '',
-                                        email: viewingStaff.email || ''
+                                        email: viewingStaff.email || '',
+                                        department: viewingDept || '',
+                                        date: viewingDate || '',
+                                        endDate: viewingStaff.endDate || ''
                                     });
                                     setIsEditingMainContact(v => !v);
                                 }}
@@ -625,13 +1612,82 @@ export const RenfortsWidget: React.FC = () => {
                     {isEditingMainContact ? (
                         <div className="p-4 bg-cinema-900 rounded-lg border border-indigo-500/40 space-y-3">
                             <div className="text-xs font-bold text-indigo-300 uppercase">Modifier le renfort / contact principal</div>
-                            <input
-                                type="text"
-                                placeholder="Nom / Intitulé"
-                                value={editMainForm.name}
-                                onChange={e => setEditMainForm({ ...editMainForm, name: e.target.value })}
-                                className="w-full bg-cinema-800 border border-cinema-700 rounded-lg px-3 py-2 text-sm text-white"
-                            />
+                            {user?.department === 'PRODUCTION' && (
+                                <div className="space-y-1">
+                                    <label className="text-[11px] font-medium text-slate-400">Département</label>
+                                    <select
+                                        value={editMainForm.department || viewingDept}
+                                        onChange={e => setEditMainForm({ ...editMainForm, department: e.target.value })}
+                                        className="w-full bg-cinema-800 border border-cinema-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
+                                    >
+                                        {allDepartmentOptions.map(deptOpt => (
+                                            <option key={deptOpt} value={deptOpt}>{deptOpt}</option>
+                                        ))}
+                                    </select>
+                                </div>
+                            )}
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <div className="space-y-1">
+                                    <label className="text-[11px] font-medium text-slate-400">Du (date début)</label>
+                                    <input
+                                        type="date"
+                                        value={editMainForm.date}
+                                        onChange={e => {
+                                            const nextStart = e.target.value;
+                                            setEditMainForm(prev => ({
+                                                ...prev,
+                                                date: nextStart,
+                                                endDate: prev.endDate && prev.endDate < nextStart ? '' : prev.endDate
+                                            }));
+                                        }}
+                                        className="w-full bg-cinema-800 border border-cinema-700 rounded-lg px-3 py-1.5 text-sm text-white"
+                                    />
+                                </div>
+                                <div className="space-y-1">
+                                    <div className="flex items-center justify-between">
+                                        <label className="text-[11px] font-medium text-slate-400">Au (optionnel)</label>
+                                        {editMainForm.endDate && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setEditMainForm(prev => ({ ...prev, endDate: '' }))}
+                                                className="text-[10px] text-slate-400 hover:text-white underline"
+                                            >
+                                                1 seul jour
+                                            </button>
+                                        )}
+                                    </div>
+                                    <input
+                                        type="date"
+                                        min={editMainForm.date || undefined}
+                                        value={editMainForm.endDate}
+                                        onChange={e => setEditMainForm({ ...editMainForm, endDate: e.target.value })}
+                                        className="w-full bg-cinema-800 border border-cinema-700 rounded-lg px-3 py-1.5 text-sm text-white"
+                                    />
+                                </div>
+                            </div>
+                            <div className="relative">
+                                <input
+                                    type="text"
+                                    placeholder="Nom / Intitulé"
+                                    value={editMainForm.name}
+                                    onFocus={() => setActiveBibleField('edit-main')}
+                                    onBlur={() => setActiveBibleField(prev => prev === 'edit-main' ? null : prev)}
+                                    onChange={e => {
+                                        setEditMainForm({ ...editMainForm, name: e.target.value });
+                                        setActiveBibleField('edit-main');
+                                    }}
+                                    className="w-full bg-cinema-800 border border-cinema-700 rounded-lg px-3 py-2 text-sm text-white"
+                                />
+                                {renderBibleDropdown('edit-main', editMainForm.name, viewingDept, (contact) => {
+                                    setEditMainForm(prev => ({
+                                        ...prev,
+                                        name: contact.fullName,
+                                        role: prev.role || contact.role,
+                                        phone: contact.phone || prev.phone,
+                                        email: contact.email || prev.email
+                                    }));
+                                }, 'full', editMainForm.role)}
+                            </div>
                             <input
                                 type="text"
                                 placeholder="Poste / Description"
@@ -678,57 +1734,45 @@ export const RenfortsWidget: React.FC = () => {
                                 </div>
                             )}
 
-                            {(viewingStaff.phone || viewingStaff.email || members.length === 0) && (
+                            {(viewingStaff.phone || viewingStaff.email) && (
                                 <div className="p-3.5 bg-cinema-900 rounded-lg border border-cinema-700 space-y-2.5">
-                                    {viewingStaff.phone ? (
+                                    {viewingStaff.phone && (
                                         <a href={`tel:${viewingStaff.phone}`} className="flex items-center gap-3 text-slate-200 hover:text-indigo-400 transition-colors text-sm">
                                             <div className="p-1.5 bg-cinema-800 rounded-full text-indigo-400">
                                                 <Phone className="h-3.5 w-3.5" />
                                             </div>
                                             <span className="font-medium">{viewingStaff.phone}</span>
                                         </a>
-                                    ) : (
-                                        <div className="flex items-center gap-3 text-slate-500 opacity-60 text-sm">
-                                            <div className="p-1.5 bg-cinema-800 rounded-full">
-                                                <Phone className="h-3.5 w-3.5" />
-                                            </div>
-                                            <span className="italic">Pas de téléphone principal</span>
-                                        </div>
                                     )}
-
-                                    {viewingStaff.email ? (
+                                    {viewingStaff.email && (
                                         <a href={`mailto:${viewingStaff.email}`} className="flex items-center gap-3 text-slate-200 hover:text-indigo-400 transition-colors text-sm">
                                             <div className="p-1.5 bg-cinema-800 rounded-full text-indigo-400">
                                                 <Mail className="h-3.5 w-3.5" />
                                             </div>
                                             <span className="font-medium truncate">{viewingStaff.email}</span>
                                         </a>
-                                    ) : (
-                                        <div className="flex items-center gap-3 text-slate-500 opacity-60 text-sm">
-                                            <div className="p-1.5 bg-cinema-800 rounded-full">
-                                                <Mail className="h-3.5 w-3.5" />
-                                            </div>
-                                            <span className="italic">Pas d'email principal</span>
-                                        </div>
                                     )}
                                 </div>
                             )}
                         </div>
                     )}
 
-                    {/* MULTI-PERSON TEAM TABLE (ex: 2nd Unit, Rig IR, Essais...) */}
+                    {/* POSTE SLOTS (1er, 2nd, 3ème...) WITH DELETE BUTTON */}
                     <div className="space-y-3 pt-2 border-t border-cinema-700">
                         <div className="flex items-center justify-between gap-2">
                             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
                                 <Users className="h-4 w-4 text-indigo-400" />
-                                Personnes &amp; Coordonnées ({members.length})
+                                Postes &amp; Équipe ({slots.length})
                             </h4>
                             <button
-                                onClick={() => setIsAddingMember(v => !v)}
+                                onClick={() => {
+                                    setEditingMemberId(null);
+                                    setIsAddingMember(v => !v);
+                                }}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold transition-colors"
                             >
                                 <UserPlus className="h-3.5 w-3.5" />
-                                Ajouter une personne
+                                Ajouter un poste
                             </button>
                         </div>
 
@@ -736,19 +1780,36 @@ export const RenfortsWidget: React.FC = () => {
                             <div className="p-3.5 bg-cinema-900 rounded-lg border border-emerald-500/40 space-y-2.5">
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                                     <input
+                                        autoFocus
                                         type="text"
-                                        placeholder="Nom et Prénom *"
-                                        value={memberForm.name}
-                                        onChange={e => setMemberForm({ ...memberForm, name: e.target.value })}
-                                        className="w-full bg-cinema-800 border border-cinema-700 rounded-lg px-3 py-1.5 text-sm text-white"
-                                    />
-                                    <input
-                                        type="text"
-                                        placeholder="Poste (ex: 1er AC, 2e AC, Cadreur...)"
+                                        placeholder="Poste * (ex: Cadreur, DIT, 1er AC...)"
                                         value={memberForm.role}
                                         onChange={e => setMemberForm({ ...memberForm, role: e.target.value })}
                                         className="w-full bg-cinema-800 border border-cinema-700 rounded-lg px-3 py-1.5 text-sm text-white"
                                     />
+                                    <div className="relative">
+                                        <input
+                                            type="text"
+                                            placeholder="Nom et Prénom (optionnel)"
+                                            value={memberForm.name}
+                                            onFocus={() => setActiveBibleField('add-member')}
+                                            onBlur={() => setActiveBibleField(prev => prev === 'add-member' ? null : prev)}
+                                            onChange={e => {
+                                                setMemberForm({ ...memberForm, name: e.target.value });
+                                                setActiveBibleField('add-member');
+                                            }}
+                                            className="w-full bg-cinema-800 border border-cinema-700 rounded-lg px-3 py-1.5 text-sm text-white"
+                                        />
+                                        {renderBibleDropdown('add-member', memberForm.name, viewingDept, (contact) => {
+                                            setMemberForm(prev => ({
+                                                ...prev,
+                                                name: contact.fullName,
+                                                role: prev.role || contact.role,
+                                                phone: contact.phone || prev.phone,
+                                                email: contact.email || prev.email
+                                            }));
+                                        }, 'right', memberForm.role)}
+                                    </div>
                                 </div>
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                                     <input
@@ -775,7 +1836,7 @@ export const RenfortsWidget: React.FC = () => {
                                     </button>
                                     <button
                                         onClick={handleAddTeamMember}
-                                        disabled={!memberForm.name.trim()}
+                                        disabled={!memberForm.role.trim() && !memberForm.name.trim()}
                                         className="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded-lg text-xs font-bold flex items-center gap-1"
                                     >
                                         <Plus className="h-3.5 w-3.5" /> Ajouter
@@ -784,58 +1845,200 @@ export const RenfortsWidget: React.FC = () => {
                             </div>
                         )}
 
-                        {members.length > 0 ? (
-                            <div className="overflow-x-auto rounded-lg border border-cinema-700 bg-cinema-900">
-                                <table className="w-full text-left text-xs">
-                                    <thead className="bg-cinema-950/60 text-slate-400 uppercase text-[10px]">
-                                        <tr>
-                                            <th className="px-3 py-2">Nom / Poste</th>
-                                            <th className="px-3 py-2">Coordonnées</th>
-                                            <th className="px-2 py-2 w-8"></th>
-                                        </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-cinema-700/60">
-                                        {members.map(m => (
-                                            <tr key={m.id} className="hover:bg-cinema-800/50">
-                                                <td className="px-3 py-2.5 align-top">
-                                                    <div className="font-bold text-white">{m.name}</div>
-                                                    {m.role && <div className="text-[11px] text-indigo-300">{m.role}</div>}
-                                                </td>
-                                                <td className="px-3 py-2.5 align-top space-y-1">
-                                                    {m.phone ? (
-                                                        <a href={`tel:${m.phone}`} className="flex items-center gap-1.5 text-slate-200 hover:text-indigo-400">
-                                                            <Phone className="h-3 w-3 text-indigo-400 flex-shrink-0" />
-                                                            <span>{m.phone}</span>
-                                                        </a>
-                                                    ) : (
-                                                        <span className="text-slate-500 italic block">Pas de tél.</span>
-                                                    )}
-                                                    {m.email && (
-                                                        <a href={`mailto:${m.email}`} className="flex items-center gap-1.5 text-slate-300 hover:text-indigo-400 truncate max-w-[180px]">
-                                                            <Mail className="h-3 w-3 text-indigo-400 flex-shrink-0" />
-                                                            <span className="truncate">{m.email}</span>
-                                                        </a>
-                                                    )}
-                                                </td>
-                                                <td className="px-2 py-2.5 align-top text-right">
+                        {slots.length > 0 ? (
+                            <div className="space-y-2.5">
+                                {slots.map(m => {
+                                    const isEditingSlot = editingMemberId === m.id;
+                                    const isFilled = Boolean((m.name || '').trim());
+
+                                    if (isEditingSlot) {
+                                        return (
+                                            <div key={m.id} className="p-3.5 bg-cinema-900 rounded-lg border border-indigo-500/50 space-y-2.5">
+                                                <div className="flex items-center justify-between">
+                                                    <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-300">
+                                                        Modifier le poste
+                                                    </span>
                                                     <button
-                                                        onClick={() => handleRemoveTeamMember(m.id)}
-                                                        className="p-1 text-slate-500 hover:text-red-400 transition-colors"
-                                                        title="Retirer cette personne"
+                                                        type="button"
+                                                        onClick={() => handleRemovePosteSlot(viewingStaff, viewingDept, m.id)}
+                                                        className="inline-flex items-center gap-1 text-xs text-red-400 hover:text-red-300"
+                                                        title="Supprimer ce poste"
                                                     >
-                                                        <Trash2 className="h-3.5 w-3.5" />
+                                                        <Trash2 className="h-3.5 w-3.5" /> Supprimer
                                                     </button>
-                                                </td>
-                                            </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
+                                                </div>
+                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                                    <input
+                                                        type="text"
+                                                        placeholder="Poste (ex: 1er AC, 2nd AC...)"
+                                                        value={editMemberForm.role}
+                                                        onChange={e => setEditMemberForm({ ...editMemberForm, role: e.target.value })}
+                                                        className="w-full bg-cinema-800 border border-cinema-700 rounded-lg px-3 py-1.5 text-sm text-white"
+                                                    />
+                                                    <div className="relative">
+                                                        <input
+                                                            autoFocus
+                                                            type="text"
+                                                            placeholder="Nom et Prénom (ou chercher dans La Bible)"
+                                                            value={editMemberForm.name}
+                                                            onFocus={() => setActiveBibleField(`edit-slot-${m.id}`)}
+                                                            onBlur={() => setActiveBibleField(prev => prev === `edit-slot-${m.id}` ? null : prev)}
+                                                            onChange={e => {
+                                                                setEditMemberForm({ ...editMemberForm, name: e.target.value });
+                                                                setActiveBibleField(`edit-slot-${m.id}`);
+                                                            }}
+                                                            onKeyDown={e => {
+                                                                if (e.key === 'Escape') setActiveBibleField(null);
+                                                                if (e.key === 'Enter') handleSaveEditedSlot();
+                                                            }}
+                                                            className="w-full bg-cinema-800 border border-cinema-700 rounded-lg px-3 py-1.5 text-sm text-white"
+                                                        />
+                                                        {renderBibleDropdown(`edit-slot-${m.id}`, editMemberForm.name, viewingDept, (contact) => {
+                                                            setEditMemberForm(prev => ({
+                                                                ...prev,
+                                                                name: contact.fullName,
+                                                                role: prev.role || contact.role,
+                                                                phone: contact.phone || prev.phone,
+                                                                email: contact.email || prev.email
+                                                            }));
+                                                        }, 'right', editMemberForm.role)}
+                                                    </div>
+                                                </div>
+                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                                    <input
+                                                        type="tel"
+                                                        placeholder="Téléphone"
+                                                        value={editMemberForm.phone}
+                                                        onChange={e => setEditMemberForm({ ...editMemberForm, phone: e.target.value })}
+                                                        className="w-full bg-cinema-800 border border-cinema-700 rounded-lg px-3 py-1.5 text-sm text-white"
+                                                    />
+                                                    <input
+                                                        type="email"
+                                                        placeholder="Email"
+                                                        value={editMemberForm.email}
+                                                        onChange={e => setEditMemberForm({ ...editMemberForm, email: e.target.value })}
+                                                        onKeyDown={e => {
+                                                            if (e.key === 'Enter') handleSaveEditedSlot();
+                                                        }}
+                                                        className="w-full bg-cinema-800 border border-cinema-700 rounded-lg px-3 py-1.5 text-sm text-white"
+                                                    />
+                                                </div>
+                                                <div className="flex justify-end gap-2">
+                                                    <button
+                                                        onClick={() => setEditingMemberId(null)}
+                                                        className="px-3 py-1 bg-cinema-700 hover:bg-cinema-600 text-slate-200 rounded-lg text-xs"
+                                                    >
+                                                        Annuler
+                                                    </button>
+                                                    <button
+                                                        onClick={handleSaveEditedSlot}
+                                                        className="px-3 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-bold flex items-center gap-1"
+                                                    >
+                                                        <Check className="h-3.5 w-3.5" /> Enregistrer
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        );
+                                    }
+
+                                    return (
+                                        <div
+                                            key={m.id}
+                                            className="p-3 rounded-lg border border-cinema-700 bg-cinema-900 hover:border-indigo-500/40 transition-colors flex items-start justify-between gap-3"
+                                        >
+                                            <div
+                                                className="min-w-0 flex-1 cursor-pointer"
+                                                onClick={() => {
+                                                    setIsAddingMember(false);
+                                                    setEditingMemberId(m.id);
+                                                    setEditMemberForm({
+                                                        name: m.name || '',
+                                                        role: m.role || '',
+                                                        phone: m.phone || '',
+                                                        email: m.email || ''
+                                                    });
+                                                }}
+                                            >
+                                                <div className="flex items-center gap-2 flex-wrap">
+                                                    <span className="text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                                                        {m.role || 'Poste'}
+                                                    </span>
+                                                    {isFilled ? (
+                                                        <span className="font-bold text-sm text-white">{m.name}</span>
+                                                    ) : (
+                                                        <span className="text-xs text-slate-400 italic">À pourvoir — cliquer pour renseigner</span>
+                                                    )}
+                                                </div>
+                                                {(m.phone || m.email) && (
+                                                    <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+                                                        {m.phone && (
+                                                            <a
+                                                                href={`tel:${m.phone}`}
+                                                                onClick={e => e.stopPropagation()}
+                                                                className="flex items-center gap-1.5 text-slate-200 hover:text-indigo-400"
+                                                            >
+                                                                <Phone className="h-3 w-3 text-indigo-400 flex-shrink-0" />
+                                                                <span>{m.phone}</span>
+                                                            </a>
+                                                        )}
+                                                        {m.email && (
+                                                            <a
+                                                                href={`mailto:${m.email}`}
+                                                                onClick={e => e.stopPropagation()}
+                                                                className="flex items-center gap-1.5 text-slate-300 hover:text-indigo-400 truncate max-w-[220px]"
+                                                            >
+                                                                <Mail className="h-3 w-3 text-indigo-400 flex-shrink-0" />
+                                                                <span className="truncate">{m.email}</span>
+                                                            </a>
+                                                        )}
+                                                    </div>
+                                                )}
+                                            </div>
+                                            <div className="flex items-center gap-1 shrink-0">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setIsAddingMember(false);
+                                                        setEditingMemberId(m.id);
+                                                        setEditMemberForm({
+                                                            name: m.name || '',
+                                                            role: m.role || '',
+                                                            phone: m.phone || '',
+                                                            email: m.email || ''
+                                                        });
+                                                    }}
+                                                    className="p-1.5 text-slate-400 hover:text-white hover:bg-cinema-800 rounded transition-colors"
+                                                    title="Renseigner / modifier ce poste"
+                                                >
+                                                    <Edit2 className="h-3.5 w-3.5" />
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => handleRemovePosteSlot(viewingStaff, viewingDept, m.id)}
+                                                    className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-red-500/10 rounded transition-colors"
+                                                    title="Supprimer ce poste si pas besoin"
+                                                >
+                                                    <Trash2 className="h-3.5 w-3.5" />
+                                                </button>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
                             </div>
                         ) : (
                             !isAddingMember && (
-                                <p className="text-xs text-slate-500 italic">
-                                    Clique sur « Ajouter une personne » pour renseigner plusieurs membres (ex. 1er AC, 2e AC, Cadreur, DIT d'une 2nd Unit) avec leurs téléphones et emails.
-                                </p>
+                                <div className="p-3 bg-cinema-900/60 rounded-lg border border-cinema-700 flex items-center justify-between gap-2">
+                                    <p className="text-xs text-slate-400 italic">
+                                        Aucun poste sur cette demande.
+                                    </p>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleResetDefaultSlots(viewingStaff, viewingDept)}
+                                        className="text-xs font-semibold text-indigo-300 hover:text-indigo-200 underline shrink-0"
+                                    >
+                                        Remettre 1er / 2nd / 3ème
+                                    </button>
+                                </div>
                             )
                         )}
                     </div>
@@ -855,7 +2058,9 @@ export const RenfortsWidget: React.FC = () => {
 
     // 1. PRODUCTION VIEW (Hierarchical)
     if (user?.department === 'PRODUCTION' && currentDept === 'PRODUCTION' && viewMode === 'OVERVIEW') {
-        const sortedWeeks = Object.entries(groupedByWeek).sort((a, b) => b[0].localeCompare(a[0])); // Recent first
+        const sortedWeeks = Object.entries(groupedByWeek).sort(
+            (a, b) => a[1].start.getTime() - b[1].start.getTime()
+        ); // Chronological order (e.g. Semaine -4 first)
 
         return (
             <div className="space-y-6 max-w-5xl mx-auto p-4 md:p-8">
@@ -868,17 +2073,19 @@ export const RenfortsWidget: React.FC = () => {
                         <p className="text-slate-400">Vue d'overview par Semaine et Département</p>
                     </div>
 
-                    <div className="w-full md:w-auto md:ml-auto mt-4 md:mt-0 flex gap-4">
+                    <div className="w-full md:w-auto md:ml-auto mt-4 md:mt-0 flex flex-wrap gap-2.5 sm:gap-3">
                         <button
                             onClick={downloadReinforcementsCSV}
-                            className="bg-cinema-900 border border-cinema-700 hover:bg-cinema-700 text-eco-400 font-bold px-4 py-2 rounded-lg transition-colors flex items-center justify-center gap-2"
+                            className="bg-cinema-900 border border-cinema-700 hover:bg-cinema-700 text-eco-400 font-bold px-3.5 py-2 rounded-lg transition-colors flex items-center justify-center gap-2"
+                            title="Export CSV"
                         >
                             <Download className="h-4 w-4" />
                             <span className="hidden md:inline">Export CSV</span>
                         </button>
                         <button
                             onClick={() => setViewMode('VALIDATION')}
-                            className="relative bg-cinema-900 border border-cinema-700 hover:bg-cinema-700 text-orange-400 font-bold px-4 py-2 rounded-lg transition-colors flex items-center justify-center gap-2"
+                            className="relative bg-cinema-900 border border-cinema-700 hover:bg-cinema-700 text-orange-400 font-bold px-3.5 py-2 rounded-lg transition-colors flex items-center justify-center gap-2"
+                            title="À Valider"
                         >
                             <ShieldCheck className="h-4 w-4" />
                             <span className="hidden md:inline">À Valider</span>
@@ -889,11 +2096,24 @@ export const RenfortsWidget: React.FC = () => {
                             />
                         </button>
                         <button
-                            onClick={() => setViewMode('MY_TEAM')}
-                            className="w-full md:w-auto bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-2 rounded-lg font-medium transition-colors flex items-center justify-center gap-2"
+                            onClick={() => {
+                                setCalendarDeptFilter('ALL');
+                                setViewMode('MY_TEAM');
+                            }}
+                            className="flex-1 sm:flex-none bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 px-4 py-2 rounded-lg font-semibold transition-colors flex items-center justify-center gap-2"
                         >
-                            <UserPlus className="h-4 w-4" />
-                            Gérer mes Renforts
+                            <Calendar className="h-4 w-4 shrink-0" />
+                            <span>Vue Calendrier</span>
+                        </button>
+                        <button
+                            onClick={() => {
+                                setCalendarDeptFilter('MY_DEPT');
+                                setViewMode('MY_TEAM');
+                            }}
+                            className="flex-1 sm:flex-none bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-2 rounded-lg font-medium transition-colors flex items-center justify-center gap-2"
+                        >
+                            <UserPlus className="h-4 w-4 shrink-0" />
+                            <span>Gérer mes Renforts</span>
                         </button>
                     </div>
                 </div>
@@ -908,27 +2128,55 @@ export const RenfortsWidget: React.FC = () => {
                                 <div key={weekKey} className="bg-cinema-800">
                                     <button
                                         onClick={() => setProdSelectedWeek(prodSelectedWeek === weekKey ? null : weekKey)}
-                                        className="w-full flex items-center justify-between p-4 hover:bg-cinema-700/50 transition-colors"
+                                        className="w-full flex items-center justify-between gap-3 p-4 hover:bg-cinema-700/50 transition-colors text-left"
                                     >
-                                        <div className="flex items-center gap-4">
-                                            {prodSelectedWeek === weekKey ? <ChevronDown className="h-5 w-5 text-indigo-400" /> : <ChevronRight className="h-5 w-5 text-slate-500" />}
-                                            <span className="text-lg font-semibold text-white">{weekData.label}</span>
+                                        <div className="flex items-center gap-3 min-w-0 flex-1 flex-wrap">
+                                            <div className="flex items-center gap-3 shrink-0">
+                                                {prodSelectedWeek === weekKey ? <ChevronDown className="h-5 w-5 text-indigo-400" /> : <ChevronRight className="h-5 w-5 text-slate-500" />}
+                                                <span className="text-lg font-semibold text-white">{weekData.label}</span>
+                                            </div>
+                                            {weekData.reasons.length > 0 && (
+                                                <div className="flex items-center gap-1.5 flex-wrap min-w-0 max-w-full">
+                                                    {weekData.reasons.slice(0, 3).map((reason, idx) => (
+                                                        <span
+                                                            key={idx}
+                                                            title={reason.range ? `${reason.text} (${reason.range})` : reason.text}
+                                                            className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-xs font-medium bg-cinema-900/80 text-indigo-200 border border-indigo-500/30 max-w-full sm:max-w-[420px] min-w-0"
+                                                        >
+                                                            <span className="truncate">{reason.text}</span>
+                                                            {reason.range && (
+                                                                <span className="shrink-0 text-[11px] font-semibold text-sky-300 bg-sky-500/15 px-1.5 py-0.2 rounded border border-sky-500/30">
+                                                                    {reason.range}
+                                                                </span>
+                                                            )}
+                                                        </span>
+                                                    ))}
+                                                    {weekData.reasons.length > 3 && (
+                                                        <span
+                                                            title={weekData.reasons.slice(3).map(r => r.range ? `${r.text} (${r.range})` : r.text).join(' • ')}
+                                                            className="inline-flex items-center px-2 py-0.5 rounded-md text-xs font-semibold bg-cinema-900 text-slate-400 border border-cinema-700"
+                                                        >
+                                                            +{weekData.reasons.length - 3}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            )}
                                         </div>
-                                        <div className="flex items-center gap-2">
+                                        <div className="flex items-center gap-2 shrink-0">
                                             <AlertBadge
                                                 count={weekData.pendingCount}
                                                 size="sm"
                                                 title={`${weekData.pendingCount} demande(s) à valider cette semaine`}
                                             />
                                             <div className="bg-indigo-500/20 text-indigo-300 px-3 py-1 rounded-full text-sm font-bold">
-                                                {weekData.count} Renforts
+                                                {weekData.count} Renfort{weekData.count > 1 ? 's' : ''}
                                             </div>
                                         </div>
                                     </button>
 
                                     {/* Level 2: Days (Expanded) */}
                                     {prodSelectedWeek === weekKey && (
-                                        <div className="bg-cinema-900/30 border-t border-cinema-700 pl-4 md:pl-8">
+                                        <div className="bg-cinema-900/30 border-t border-cinema-700 pl-2 sm:pl-4 md:pl-6 pr-2 sm:pr-3 overflow-hidden">
                                             {(() => {
                                                 const daysList = [];
                                                 for (let i = 0; i < 7; i++) {
@@ -937,7 +2185,7 @@ export const RenfortsWidget: React.FC = () => {
                                                     daysList.push(d);
                                                 }
                                                 return daysList.map(dateObj => {
-                                                    const dateStr = dateObj.toISOString().split('T')[0];
+                                                    const dateStr = toLocalDateStr(dateObj);
                                                     // Count for this day
                                                     const dayReinforcements = (project.reinforcements || []).filter(r => r.date === dateStr);
                                                     if (dayReinforcements.length === 0) return null; // Or show empty? "on voit les jours avec nom dept". Let's show existing days or all? "quand on clique sur une semaine on voit les jours".
@@ -946,18 +2194,60 @@ export const RenfortsWidget: React.FC = () => {
                                                     const isExpanded = prodExpandedDays.includes(dateStr);
                                                     const dayCount = dayReinforcements.reduce((acc, r) => acc + getStaffList(r).length, 0);
                                                     const dayPendingCount = dayReinforcements.reduce((acc, r) => acc + getStaffList(r).filter(s => s.validationStatus === 'PENDING').length, 0);
+                                                    const dayReasons: { text: string; range?: string }[] = [];
+                                                    dayReinforcements.forEach(r => {
+                                                        getStaffList(r).forEach(s => {
+                                                            const baseReason = getRenfortReasonLabel(s);
+                                                            const rangeInfo = formatDateRangeInfo(r.date, s.endDate);
+                                                            const range = rangeInfo?.shortLabel;
+                                                            if (
+                                                                baseReason &&
+                                                                !dayReasons.some(
+                                                                    existing => existing.text.toLowerCase() === baseReason.toLowerCase() && (existing.range || '') === (range || '')
+                                                                )
+                                                            ) {
+                                                                dayReasons.push({ text: baseReason, range });
+                                                            }
+                                                        });
+                                                    });
 
                                                     return (
-                                                        <div key={dateStr} className="border-l border-cinema-700 ml-4 my-2">
+                                                        <div key={dateStr} className="border-l border-cinema-700 ml-2 sm:ml-4 my-2 min-w-0">
                                                             <button
                                                                 onClick={() => toggleProdDay(dateStr)}
                                                                 className="w-full flex items-center gap-3 p-3 hover:bg-white/5 transition-colors rounded-r-lg text-left"
                                                             >
-                                                                {isExpanded ? <ChevronDown className="h-4 w-4 text-slate-400" /> : <ChevronRight className="h-4 w-4 text-slate-500" />}
-                                                                <div className="flex-1">
-                                                                    <span className="text-slate-200 font-medium capitalize">
+                                                                {isExpanded ? <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" /> : <ChevronRight className="h-4 w-4 text-slate-500 shrink-0" />}
+                                                                <div className="flex-1 flex items-center gap-2 flex-wrap min-w-0">
+                                                                    <span className="text-slate-200 font-medium capitalize shrink-0">
                                                                         {dateObj.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'short' })}
                                                                     </span>
+                                                                    {dayReasons.length > 0 && (
+                                                                        <div className="flex items-center gap-1.5 flex-wrap min-w-0 max-w-full">
+                                                                            {dayReasons.slice(0, 2).map((reason, idx) => (
+                                                                                <span
+                                                                                    key={idx}
+                                                                                    title={reason.range ? `${reason.text} (${reason.range})` : reason.text}
+                                                                                    className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium bg-cinema-800/90 text-slate-300 border border-cinema-700 max-w-full sm:max-w-[340px] min-w-0"
+                                                                                >
+                                                                                    <span className="truncate">{reason.text}</span>
+                                                                                    {reason.range && (
+                                                                                        <span className="shrink-0 text-[10px] font-semibold text-sky-300">
+                                                                                            {reason.range}
+                                                                                        </span>
+                                                                                    )}
+                                                                                </span>
+                                                                            ))}
+                                                                            {dayReasons.length > 2 && (
+                                                                                <span
+                                                                                    title={dayReasons.slice(2).map(r => r.range ? `${r.text} (${r.range})` : r.text).join(' • ')}
+                                                                                    className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium bg-cinema-800 text-slate-400 border border-cinema-700"
+                                                                                >
+                                                                                    +{dayReasons.length - 2}
+                                                                                </span>
+                                                                            )}
+                                                                        </div>
+                                                                    )}
                                                                 </div>
                                                                 <AlertBadge
                                                                     count={dayPendingCount}
@@ -965,7 +2255,7 @@ export const RenfortsWidget: React.FC = () => {
                                                                     title={`${dayPendingCount} demande(s) à valider ce jour`}
                                                                 />
                                                                 {dayCount > 0 && (
-                                                                    <span className="text-xs text-slate-400 bg-cinema-800 px-2 py-0.5 rounded border border-cinema-700">
+                                                                    <span className="text-xs text-slate-400 bg-cinema-800 px-2 py-0.5 rounded border border-cinema-700 shrink-0">
                                                                         {dayCount} prévu(s)
                                                                     </span>
                                                                 )}
@@ -973,7 +2263,7 @@ export const RenfortsWidget: React.FC = () => {
 
                                                             {/* Level 3: Departments */}
                                                             {isExpanded && (
-                                                                <div className="pl-8 pr-4 pb-2 space-y-2">
+                                                                <div className="pl-2 sm:pl-5 pr-1 sm:pr-3 pb-2 space-y-2 min-w-0">
                                                                     {(() => {
                                                                         // Fix for "Ghost Reinforcements": 
                                                                         // Calculate unique departments present in the data for this day.
@@ -991,7 +2281,7 @@ export const RenfortsWidget: React.FC = () => {
                                                                             const deptPendingCount = staff.filter(s => s.validationStatus === 'PENDING').length;
 
                                                                             return (
-                                                                                <div key={dept} className="bg-cinema-800 rounded-lg border border-cinema-700">
+                                                                                <div key={dept} className="bg-cinema-800 rounded-lg border border-cinema-700 overflow-hidden min-w-0">
                                                                                     <button
                                                                                         onClick={() => toggleProdDept(deptKey)}
                                                                                         className="w-full flex items-center justify-between p-3 hover:bg-cinema-700/50 transition-colors rounded-lg"
@@ -1012,7 +2302,7 @@ export const RenfortsWidget: React.FC = () => {
 
                                                                                     {/* Level 4: Names (Contacts) - UPDATED: Clickable, High Contrast, Grouped by Phase */}
                                                                                     {isDeptExpanded && (
-                                                                                        <div className="px-3 pb-3 pt-0 grid gap-2">
+                                                                                        <div className="px-2.5 sm:px-3 pb-3 pt-0 flex flex-col gap-2 min-w-0">
                                                                                             {(() => {
                                                                                                 // Group by linkType
                                                                                                 const grouped = {
@@ -1025,41 +2315,48 @@ export const RenfortsWidget: React.FC = () => {
                                                                                                     <>
                                                                                                         {/* PRELIGHT Group */}
                                                                                                         {grouped.PRELIGHT.length > 0 && (
-                                                                                                            <div className="space-y-1.5">
+                                                                                                            <div className="space-y-1.5 min-w-0 w-full">
                                                                                                                 <div className="text-[10px] font-bold uppercase tracking-wider text-amber-400 px-2 py-0.5 bg-amber-500/10 rounded inline-block">
                                                                                                                     Prépa
                                                                                                                 </div>
                                                                                                                 {grouped.PRELIGHT.map(s => (
                                                                                                                     <div
                                                                                                                         key={s.id}
-                                                                                                                        onClick={() => setViewingStaff(s)}
-                                                                                                                        className="bg-amber-900/20 border-amber-700/50 px-3 py-2 rounded-lg border hover:border-amber-600 hover:bg-amber-900/30 transition-colors cursor-pointer flex items-center justify-between shadow-sm group/card"
+                                                                                                                        onClick={() => openViewingModal(s, dept as string)}
+                                                                                                                        className="bg-amber-900/20 border-amber-700/50 px-3 py-2.5 rounded-lg border hover:border-amber-600 hover:bg-amber-900/30 transition-colors cursor-pointer shadow-sm group/card min-w-0 w-full overflow-hidden"
                                                                                                                     >
-                                                                                                                        <div className="flex items-center gap-3 min-w-0">
-                                                                                                                            <User className="h-4 w-4 text-amber-300 shrink-0" />
-                                                                                                                            <div className="flex flex-col min-w-0">
-                                                                                                                                <div className="flex items-center gap-2">
-                                                                                                                                    <span className="font-semibold text-amber-100 truncate">{s.name}</span>
-                                                                                                                                    {s.validationStatus === 'PENDING' && (
-                                                                                                                                        <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 bg-orange-500/20 text-orange-300 rounded border border-orange-500/30">
-                                                                                                                                            À valider
-                                                                                                                                        </span>
-                                                                                                                                    )}
-                                                                                                                                    {s.validationStatus === 'APPROVED' && (
-                                                                                                                                        <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 bg-green-500/20 text-green-300 rounded border border-green-500/30">
-                                                                                                                                            Validé
-                                                                                                                                        </span>
-                                                                                                                                    )}
+                                                                                                                        <div className="flex items-start justify-between gap-2 min-w-0">
+                                                                                                                            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                                                                                                                <User className="h-4 w-4 text-amber-300 shrink-0 mt-0.5" />
+                                                                                                                                <div className="flex flex-col min-w-0 flex-1">
+                                                                                                                                    <div className="flex items-center gap-2 flex-wrap min-w-0">
+                                                                                                                                        <span className="font-semibold text-amber-100 break-words">{s.name}</span>
+                                                                                                                                        {renderValidationBadge(s, dateStr, dept as string)}
+                                                                                                                                        {renderDateRangePill(dateStr, s.endDate)}
+                                                                                                                                    </div>
+                                                                                                                                    {s.role && <span className="text-xs text-amber-400/70 break-words mt-0.5">{s.role}</span>}
                                                                                                                                 </div>
-                                                                                                                                {s.role && <span className="text-xs text-amber-400/70 truncate">{s.role}</span>}
+                                                                                                                            </div>
+                                                                                                                            <div className="flex items-center gap-1 shrink-0">
+                                                                                                                                <button
+                                                                                                                                    type="button"
+                                                                                                                                    onClick={(e) => { e.stopPropagation(); openViewingModal(s, dept as string, { startEditingMain: true }); }}
+                                                                                                                                    className="p-1.5 text-amber-300/70 hover:text-white hover:bg-white/10 rounded transition-colors"
+                                                                                                                                    title="Modifier cette demande (titre, notes, département)"
+                                                                                                                                >
+                                                                                                                                    <Edit2 className="h-4 w-4" />
+                                                                                                                                </button>
+                                                                                                                                <button
+                                                                                                                                    type="button"
+                                                                                                                                    onClick={(e) => { e.stopPropagation(); handleRemoveReinforcement(dateStr, dept as string, s.id); }}
+                                                                                                                                    className="p-1.5 text-amber-400/60 hover:text-red-400 hover:bg-red-500/10 rounded transition-colors"
+                                                                                                                                    title="Supprimer toute cette demande de renfort"
+                                                                                                                                >
+                                                                                                                                    <X className="h-4 w-4" />
+                                                                                                                                </button>
                                                                                                                             </div>
                                                                                                                         </div>
-                                                                                                                        <button
-                                                                                                                            onClick={(e) => { e.stopPropagation(); handleRemoveReinforcement(dateStr, dept as string, s.id); }}
-                                                                                                                            className="p-1.5 text-amber-400/50 hover:text-red-400 opacity-0 group-hover/card:opacity-100 transition-opacity"
-                                                                                                                        >
-                                                                                                                            <X className="h-4 w-4" />
-                                                                                                                        </button>
+                                                                                                                        {renderPosteSlotsGrid(s, dateStr, dept as string, 'amber')}
                                                                                                                     </div>
                                                                                                                 ))}
                                                                                                             </div>
@@ -1067,41 +2364,48 @@ export const RenfortsWidget: React.FC = () => {
 
                                                                                                         {/* SHOOTING Group */}
                                                                                                         {grouped.SHOOTING.length > 0 && (
-                                                                                                            <div className="space-y-1.5">
+                                                                                                            <div className="space-y-1.5 min-w-0 w-full">
                                                                                                                 <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-400 px-2 py-0.5 bg-indigo-500/10 rounded inline-block">
                                                                                                                     Renfort
                                                                                                                 </div>
                                                                                                                 {grouped.SHOOTING.map(s => (
                                                                                                                     <div
                                                                                                                         key={s.id}
-                                                                                                                        onClick={() => setViewingStaff(s)}
-                                                                                                                        className="bg-slate-700 px-3 py-2 rounded-lg border border-slate-600 hover:border-slate-500 hover:bg-slate-600 transition-colors cursor-pointer flex items-center justify-between shadow-sm group/card"
+                                                                                                                        onClick={() => openViewingModal(s, dept as string)}
+                                                                                                                        className="bg-slate-700/90 px-3 py-2.5 rounded-lg border border-slate-600 hover:border-slate-500 hover:bg-slate-700 transition-colors cursor-pointer shadow-sm group/card min-w-0 w-full overflow-hidden"
                                                                                                                     >
-                                                                                                                        <div className="flex items-center gap-3 min-w-0">
-                                                                                                                            <User className="h-4 w-4 text-indigo-300 shrink-0" />
-                                                                                                                            <div className="flex flex-col min-w-0">
-                                                                                                                                <div className="flex items-center gap-2">
-                                                                                                                                    <span className="font-semibold text-white truncate">{s.name}</span>
-                                                                                                                                    {s.validationStatus === 'PENDING' && (
-                                                                                                                                        <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 bg-orange-500/20 text-orange-300 rounded border border-orange-500/30">
-                                                                                                                                            À valider
-                                                                                                                                        </span>
-                                                                                                                                    )}
-                                                                                                                                    {s.validationStatus === 'APPROVED' && (
-                                                                                                                                        <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 bg-green-500/20 text-green-300 rounded border border-green-500/30">
-                                                                                                                                            Validé
-                                                                                                                                        </span>
-                                                                                                                                    )}
+                                                                                                                        <div className="flex items-start justify-between gap-2 min-w-0">
+                                                                                                                            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                                                                                                                <User className="h-4 w-4 text-indigo-300 shrink-0 mt-0.5" />
+                                                                                                                                <div className="flex flex-col min-w-0 flex-1">
+                                                                                                                                    <div className="flex items-center gap-2 flex-wrap min-w-0">
+                                                                                                                                        <span className="font-semibold text-white break-words">{s.name}</span>
+                                                                                                                                        {renderValidationBadge(s, dateStr, dept as string)}
+                                                                                                                                        {renderDateRangePill(dateStr, s.endDate)}
+                                                                                                                                    </div>
+                                                                                                                                    {s.role && <span className="text-xs text-slate-300/80 break-words mt-0.5">{s.role}</span>}
                                                                                                                                 </div>
-                                                                                                                                {s.role && <span className="text-xs text-slate-400 truncate">{s.role}</span>}
+                                                                                                                            </div>
+                                                                                                                            <div className="flex items-center gap-1 shrink-0">
+                                                                                                                                <button
+                                                                                                                                    type="button"
+                                                                                                                                    onClick={(e) => { e.stopPropagation(); openViewingModal(s, dept as string, { startEditingMain: true }); }}
+                                                                                                                                    className="p-1.5 text-slate-300 hover:text-white hover:bg-white/10 rounded transition-colors"
+                                                                                                                                    title="Modifier cette demande (titre, notes, département)"
+                                                                                                                                >
+                                                                                                                                    <Edit2 className="h-4 w-4" />
+                                                                                                                                </button>
+                                                                                                                                <button
+                                                                                                                                    type="button"
+                                                                                                                                    onClick={(e) => { e.stopPropagation(); handleRemoveReinforcement(dateStr, dept as string, s.id); }}
+                                                                                                                                    className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-red-500/10 rounded transition-colors"
+                                                                                                                                    title="Supprimer toute cette demande de renfort"
+                                                                                                                                >
+                                                                                                                                    <X className="h-4 w-4" />
+                                                                                                                                </button>
                                                                                                                             </div>
                                                                                                                         </div>
-                                                                                                                        <button
-                                                                                                                            onClick={(e) => { e.stopPropagation(); handleRemoveReinforcement(dateStr, dept as string, s.id); }}
-                                                                                                                            className="p-1.5 text-slate-400 hover:text-red-400 opacity-0 group-hover/card:opacity-100 transition-opacity"
-                                                                                                                        >
-                                                                                                                            <X className="h-4 w-4" />
-                                                                                                                        </button>
+                                                                                                                        {renderPosteSlotsGrid(s, dateStr, dept as string, 'indigo')}
                                                                                                                     </div>
                                                                                                                 ))}
                                                                                                             </div>
@@ -1109,41 +2413,48 @@ export const RenfortsWidget: React.FC = () => {
 
                                                                                                         {/* DEMONTAGE Group */}
                                                                                                         {grouped.DEMONTAGE.length > 0 && (
-                                                                                                            <div className="space-y-1.5">
+                                                                                                            <div className="space-y-1.5 min-w-0 w-full">
                                                                                                                 <div className="text-[10px] font-bold uppercase tracking-wider text-red-400 px-2 py-0.5 bg-red-500/10 rounded inline-block">
                                                                                                                     Démontage
                                                                                                                 </div>
                                                                                                                 {grouped.DEMONTAGE.map(s => (
                                                                                                                     <div
                                                                                                                         key={s.id}
-                                                                                                                        onClick={() => setViewingStaff(s)}
-                                                                                                                        className="bg-red-900/20 border-red-700/50 px-3 py-2 rounded-lg border hover:border-red-600 hover:bg-red-900/30 transition-colors cursor-pointer flex items-center justify-between shadow-sm group/card"
+                                                                                                                        onClick={() => openViewingModal(s, dept as string)}
+                                                                                                                        className="bg-red-900/20 border-red-700/50 px-3 py-2.5 rounded-lg border hover:border-red-600 hover:bg-red-900/30 transition-colors cursor-pointer shadow-sm group/card min-w-0 w-full overflow-hidden"
                                                                                                                     >
-                                                                                                                        <div className="flex items-center gap-3 min-w-0">
-                                                                                                                            <User className="h-4 w-4 text-red-300 shrink-0" />
-                                                                                                                            <div className="flex flex-col min-w-0">
-                                                                                                                                <div className="flex items-center gap-2">
-                                                                                                                                    <span className="font-semibold text-red-100 truncate">{s.name}</span>
-                                                                                                                                    {s.validationStatus === 'PENDING' && (
-                                                                                                                                        <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 bg-orange-500/20 text-orange-300 rounded border border-orange-500/30">
-                                                                                                                                            À valider
-                                                                                                                                        </span>
-                                                                                                                                    )}
-                                                                                                                                    {s.validationStatus === 'APPROVED' && (
-                                                                                                                                        <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 bg-green-500/20 text-green-300 rounded border border-green-500/30">
-                                                                                                                                            Validé
-                                                                                                                                        </span>
-                                                                                                                                    )}
+                                                                                                                        <div className="flex items-start justify-between gap-2 min-w-0">
+                                                                                                                            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                                                                                                                <User className="h-4 w-4 text-red-300 shrink-0 mt-0.5" />
+                                                                                                                                <div className="flex flex-col min-w-0 flex-1">
+                                                                                                                                    <div className="flex items-center gap-2 flex-wrap min-w-0">
+                                                                                                                                        <span className="font-semibold text-red-100 break-words">{s.name}</span>
+                                                                                                                                        {renderValidationBadge(s, dateStr, dept as string)}
+                                                                                                                                        {renderDateRangePill(dateStr, s.endDate)}
+                                                                                                                                    </div>
+                                                                                                                                    {s.role && <span className="text-xs text-red-400/70 break-words mt-0.5">{s.role}</span>}
                                                                                                                                 </div>
-                                                                                                                                {s.role && <span className="text-xs text-red-400/70 truncate">{s.role}</span>}
+                                                                                                                            </div>
+                                                                                                                            <div className="flex items-center gap-1 shrink-0">
+                                                                                                                                <button
+                                                                                                                                    type="button"
+                                                                                                                                    onClick={(e) => { e.stopPropagation(); openViewingModal(s, dept as string, { startEditingMain: true }); }}
+                                                                                                                                    className="p-1.5 text-red-300/70 hover:text-white hover:bg-white/10 rounded transition-colors"
+                                                                                                                                    title="Modifier cette demande (titre, notes, département)"
+                                                                                                                                >
+                                                                                                                                    <Edit2 className="h-4 w-4" />
+                                                                                                                                </button>
+                                                                                                                                <button
+                                                                                                                                    type="button"
+                                                                                                                                    onClick={(e) => { e.stopPropagation(); handleRemoveReinforcement(dateStr, dept as string, s.id); }}
+                                                                                                                                    className="p-1.5 text-red-400/60 hover:text-red-400 hover:bg-red-500/10 rounded transition-colors"
+                                                                                                                                    title="Supprimer toute cette demande de renfort"
+                                                                                                                                >
+                                                                                                                                    <X className="h-4 w-4" />
+                                                                                                                                </button>
                                                                                                                             </div>
                                                                                                                         </div>
-                                                                                                                        <button
-                                                                                                                            onClick={(e) => { e.stopPropagation(); handleRemoveReinforcement(dateStr, dept as string, s.id); }}
-                                                                                                                            className="p-1.5 text-red-400/50 hover:text-red-400 opacity-0 group-hover/card:opacity-100 transition-opacity"
-                                                                                                                        >
-                                                                                                                            <X className="h-4 w-4" />
-                                                                                                                        </button>
+                                                                                                                        {renderPosteSlotsGrid(s, dateStr, dept as string, 'red')}
                                                                                                                     </div>
                                                                                                                 ))}
                                                                                                             </div>
@@ -1186,7 +2497,7 @@ export const RenfortsWidget: React.FC = () => {
 
         const now = Date.now();
         if (now - navThrottleRef.current > 1000) { // Throttle navigation every 1 second
-            changeWeek(direction);
+            shiftCalendarMonth(direction === 'next' ? 1 : -1);
             navThrottleRef.current = now;
         }
     };
@@ -1228,8 +2539,24 @@ export const RenfortsWidget: React.FC = () => {
 
             // 2. Retirer le staff de la source
             const sourceStaffList = getStaffList(sourceReinforcement);
-            const staffToMove = sourceStaffList.find(s => s.id === staffId);
-            if (!staffToMove) return;
+            const rawStaffToMove = sourceStaffList.find(s => s.id === staffId);
+            if (!rawStaffToMove) return;
+
+            // Preserve multi-day duration when moving start date
+            let staffToMove = rawStaffToMove;
+            if (rawStaffToMove.endDate && rawStaffToMove.endDate > sourceDate) {
+                const srcD = parseLocalDate(sourceDate);
+                const endD = parseLocalDate(rawStaffToMove.endDate);
+                const tgtD = parseLocalDate(targetDateStr);
+                const spanDays = Math.round(
+                    (Date.UTC(endD.getFullYear(), endD.getMonth(), endD.getDate()) -
+                        Date.UTC(srcD.getFullYear(), srcD.getMonth(), srcD.getDate())) /
+                        86400000
+                );
+                const nextEnd = new Date(tgtD);
+                nextEnd.setDate(nextEnd.getDate() + spanDays);
+                staffToMove = { ...rawStaffToMove, endDate: toLocalDateStr(nextEnd) };
+            }
 
             const newSourceStaffList = sourceStaffList.filter(s => s.id !== staffId);
 
@@ -1332,7 +2659,7 @@ export const RenfortsWidget: React.FC = () => {
                                 <div key={dateStr} className="p-4">
                                     <div className="flex items-center gap-2 mb-3">
                                         <Calendar className="h-4 w-4 text-slate-400" />
-                                        <span className="font-bold text-slate-300">{new Date(dateStr).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}</span>
+                                        <span className="font-bold text-slate-300">{parseLocalDate(dateStr).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}</span>
                                     </div>
                                     <div className="space-y-2">
                                         {items.map(({ rein, staff }) => (
@@ -1342,7 +2669,10 @@ export const RenfortsWidget: React.FC = () => {
                                                         {staff.name.charAt(0)}
                                                     </div>
                                                     <div>
-                                                        <div className="font-bold text-white">{staff.name}</div>
+                                                        <div className="flex items-center gap-2 flex-wrap">
+                                                            <span className="font-bold text-white">{staff.name}</span>
+                                                            {renderDateRangePill(rein.date, staff.endDate)}
+                                                        </div>
                                                         <div className="flex items-center gap-2 text-xs text-slate-400">
                                                             <span className="bg-slate-800 px-1.5 py-0.5 rounded text-indigo-300">{rein.department}</span>
                                                             <span>{staff.role || 'N/A'}</span>
@@ -1368,271 +2698,459 @@ export const RenfortsWidget: React.FC = () => {
         );
     }
 
-    // 2. DEPARTMENT VIEW (Original Matrix) - UPDATED
+    // 2. DEPARTMENT VIEW (Monthly Calendar, styled like RetroPlanningCalendar)
+    const selectedDayEntries = getDeptEntriesForDate(selectedCalendarDay);
+    const selectedDayPdt = pdtByDate[selectedCalendarDay];
+    const selectedDayDateObj = parseLocalDate(selectedCalendarDay);
+
     return (
-        <div className="space-y-6 max-w-7xl mx-auto p-4 md:p-8">
+        <div className="space-y-5 max-w-7xl mx-auto p-4 md:p-6 pb-16">
             {/* Header */}
-            <div className="flex flex-col md:flex-row justify-between items-center gap-4 bg-cinema-800 p-6 rounded-xl border border-cinema-700">
-                <div className="flex items-center gap-4">
-                    <div className="p-3 bg-indigo-500/20 rounded-xl text-indigo-400">
-                        <Users className="h-8 w-8" />
+            <div className="bg-cinema-800 rounded-xl p-5 md:p-6 border border-cinema-700 shadow-lg flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="flex items-start gap-4">
+                    <div className="p-3 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-indigo-400 shrink-0">
+                        <Users className="h-7 w-7" />
                     </div>
                     <div>
-                        <h2 className="text-2xl font-bold text-white">Gestion des Renforts</h2>
-                        <p className="text-slate-400">
-                            {currentDept} - Gestion de votre équipe supplémentaire
+                        <h2 className="text-2xl font-bold text-white flex flex-wrap items-center gap-2">
+                            <span>{effectiveCalendarFilter === 'ALL' ? 'Calendrier des Renforts' : 'Gestion des Renforts'}</span>
+                            <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-cinema-900 border border-cinema-700 text-indigo-300">
+                                {effectiveCalendarFilter === 'ALL' ? 'Tous les départements' : activeManageDept}
+                            </span>
+                            <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-cinema-900 border border-cinema-700 text-slate-300">
+                                {deptRenfortEntries.length} demande{deptRenfortEntries.length > 1 ? 's' : ''}
+                            </span>
+                        </h2>
+                        <p className="text-xs sm:text-sm text-slate-400 mt-1">
+                            Clique sur un jour du calendrier pour consulter ou ajouter un renfort ({effectiveCalendarFilter === 'ALL' ? 'vue globale' : activeManageDept})
                         </p>
                     </div>
                 </div>
 
-                {user?.department === 'PRODUCTION' && (
+                <div className="flex flex-wrap items-center gap-2">
+                    {user?.department === 'PRODUCTION' && (
+                        <>
+                            <button
+                                onClick={downloadReinforcementsCSV}
+                                className="bg-cinema-900 border border-cinema-700 hover:bg-cinema-700 text-eco-400 font-bold px-3 py-2 rounded-lg text-xs sm:text-sm transition-colors flex items-center gap-1.5"
+                                title="Export CSV"
+                            >
+                                <Download className="h-4 w-4" />
+                                <span className="hidden xl:inline">CSV</span>
+                            </button>
+                            <button
+                                onClick={() => setViewMode('VALIDATION')}
+                                className="relative bg-cinema-900 border border-cinema-700 hover:bg-cinema-700 text-orange-400 font-bold px-3 py-2 rounded-lg text-xs sm:text-sm transition-colors flex items-center gap-1.5"
+                                title="Demandes à valider"
+                            >
+                                <ShieldCheck className="h-4 w-4" />
+                                <span className="hidden sm:inline">À Valider</span>
+                                <AlertBadge
+                                    count={pendingValidationCount}
+                                    size="sm"
+                                    className="absolute -top-1.5 -right-1.5 ring-2 ring-cinema-800"
+                                />
+                            </button>
+                            <select
+                                value={effectiveCalendarFilter === 'ALL' ? 'ALL' : activeManageDept}
+                                onChange={e => {
+                                    const val = e.target.value;
+                                    if (val === 'ALL') {
+                                        setCalendarDeptFilter('ALL');
+                                    } else {
+                                        setCalendarDeptFilter('MY_DEPT');
+                                        setProdManageDept(val);
+                                    }
+                                }}
+                                className="bg-cinema-900 border border-indigo-500/40 rounded-lg px-3 py-2 text-xs sm:text-sm font-semibold text-indigo-200 focus:outline-none focus:border-indigo-400"
+                                title="Filtrer le calendrier par département (réservé à ton accès Production)"
+                            >
+                                <option value="ALL">Tous les départements</option>
+                                {allDepartmentOptions.map(deptOpt => (
+                                    <option key={deptOpt} value={deptOpt}>{deptOpt}</option>
+                                ))}
+                            </select>
+                            <button
+                                onClick={() => setViewMode('OVERVIEW')}
+                                className="bg-cinema-700 hover:bg-cinema-600 text-white px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium transition-colors flex items-center gap-2"
+                            >
+                                <Users className="h-4 w-4" />
+                                Vue Liste
+                            </button>
+                        </>
+                    )}
                     <button
-                        onClick={() => setViewMode('OVERVIEW')}
-                        className="bg-cinema-700 hover:bg-cinema-600 text-white px-4 py-2 rounded-lg font-medium transition-colors flex items-center gap-2"
+                        onClick={() => openAddRenfortModal(selectedCalendarDay)}
+                        className="bg-indigo-600 hover:bg-indigo-500 text-white px-3.5 py-2 rounded-lg text-xs sm:text-sm font-bold transition-colors flex items-center gap-1.5 shadow-lg shadow-indigo-900/30"
                     >
-                        <Users className="h-4 w-4" />
-                        Vue Globale
-                    </button>
-                )}
-
-                <div className="flex items-center gap-4 bg-cinema-900 rounded-lg p-1 border border-cinema-700">
-                    <button onClick={() => changeWeek('prev')} className="p-2 text-slate-400 hover:text-white transition-colors">
-                        <ChevronLeft className="h-5 w-5" />
-                    </button>
-                    <div className="text-center px-4">
-                        <div className="text-xs text-slate-500 uppercase font-bold">Semaine du</div>
-                        <div className="text-white font-mono">{weekStart.toLocaleDateString()}</div>
-                    </div>
-                    <button onClick={() => changeWeek('next')} className="p-2 text-slate-400 hover:text-white transition-colors">
-                        <ChevronRight className="h-5 w-5" />
+                        <UserPlus className="h-4 w-4" />
+                        Ajouter un Renfort
                     </button>
                 </div>
             </div>
 
-            {/* Matrix View */}
-            <div className="relative">
-                {/* Navigation Zones */}
+            {/* Month Controls & Quick Jump Pills (Identical to RetroPlanningCalendar) */}
+            <div className="bg-cinema-800 rounded-xl p-3.5 sm:p-4 border border-cinema-700 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between sm:justify-start gap-2 w-full md:w-auto">
+                    <div className="flex items-center gap-1.5 sm:gap-2">
+                        <button
+                            onClick={() => shiftCalendarMonth(-1)}
+                            className="p-2 rounded-lg bg-cinema-900 border border-cinema-700 text-slate-300 hover:text-white hover:border-slate-500 transition-colors shrink-0"
+                            title="Mois précédent"
+                        >
+                            <ChevronLeft className="h-4 w-4" />
+                        </button>
+                        <h3 className="text-base sm:text-lg font-bold text-white min-w-[130px] sm:min-w-[165px] text-center">
+                            {MONTHS_FR[calendarMonth.month]} {calendarMonth.year}
+                        </h3>
+                        <button
+                            onClick={() => shiftCalendarMonth(1)}
+                            className="p-2 rounded-lg bg-cinema-900 border border-cinema-700 text-slate-300 hover:text-white hover:border-slate-500 transition-colors shrink-0"
+                            title="Mois suivant"
+                        >
+                            <ChevronRight className="h-4 w-4" />
+                        </button>
+                    </div>
+                    <button
+                        onClick={() => jumpToCalendarDate(todayIso)}
+                        className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-cinema-900 border border-cinema-700 text-slate-300 hover:text-white transition-colors shrink-0"
+                    >
+                        Aujourd'hui
+                    </button>
+                </div>
+
+                {renfortMonths.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                        {renfortMonths.map((rm) => {
+                            const isCurrent = rm.year === calendarMonth.year && rm.month === calendarMonth.month;
+                            return (
+                                <button
+                                    key={`${rm.year}-${rm.month}`}
+                                    onClick={() => setCalendarMonth({ year: rm.year, month: rm.month })}
+                                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors ${
+                                        isCurrent
+                                            ? 'bg-indigo-500/20 text-indigo-200 border-indigo-400/60'
+                                            : 'bg-cinema-900 text-slate-400 border-cinema-700 hover:text-white'
+                                    }`}
+                                >
+                                    <span>
+                                        {MONTHS_SHORT_FR[rm.month]} {String(rm.year).slice(-2)}
+                                    </span>
+                                    <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-cinema-800 text-slate-300">
+                                        {rm.count}
+                                    </span>
+                                    {rm.hasPending && <span className="w-1.5 h-1.5 rounded-full bg-red-500" />}
+                                </button>
+                            );
+                        })}
+                    </div>
+                )}
+            </div>
+
+            {/* Monthly Calendar Grid (Identical to RetroPlanningCalendar) */}
+            <div className="relative bg-cinema-800 rounded-xl border border-cinema-700 overflow-hidden shadow-lg">
+                {/* Drag-over month navigation zones */}
                 {isDragging && (
                     <>
                         <div
-                            className="absolute -left-4 top-0 bottom-0 w-20 bg-gradient-to-r from-indigo-500/20 to-transparent z-50 flex items-center justify-start pl-2 transition-opacity opacity-0 hover:opacity-100 rounded-l-xl"
+                            className="absolute left-0 top-0 bottom-0 w-14 bg-gradient-to-r from-indigo-500/25 to-transparent z-40 flex items-center justify-start pl-1.5"
                             onDragOver={(e) => handleZoneDragOver(e, 'prev')}
                         >
-                            <ChevronLeft className="w-8 h-8 text-indigo-400 animate-pulse" />
+                            <ChevronLeft className="w-7 h-7 text-indigo-300 animate-pulse" />
                         </div>
-
                         <div
-                            className="absolute -right-4 top-0 bottom-0 w-20 bg-gradient-to-l from-indigo-500/20 to-transparent z-50 flex items-center justify-end pr-2 transition-opacity opacity-0 hover:opacity-100 rounded-r-xl"
+                            className="absolute right-0 top-0 bottom-0 w-14 bg-gradient-to-l from-indigo-500/25 to-transparent z-40 flex items-center justify-end pr-1.5"
                             onDragOver={(e) => handleZoneDragOver(e, 'next')}
                         >
-                            <ChevronRight className="w-8 h-8 text-indigo-400 animate-pulse" />
+                            <ChevronRight className="w-7 h-7 text-indigo-300 animate-pulse" />
                         </div>
                     </>
                 )}
 
-                <div className="grid grid-cols-1 lg:grid-cols-7 gap-4">
-                    {days.map((day) => {
-                        const dateStr = day.toISOString().split('T')[0];
-                        const isToday = new Date().toISOString().split('T')[0] === dateStr;
-                        const isWeekend = day.getDay() === 0 || day.getDay() === 6;
+                {/* Weekday Headers */}
+                <div className="grid grid-cols-[40px_repeat(7,minmax(0,1fr))] sm:grid-cols-[54px_repeat(7,minmax(0,1fr))] bg-cinema-900/80 border-b border-cinema-700">
+                    <div className="py-2.5 text-center text-[10px] font-bold uppercase text-slate-500 border-r border-cinema-700/60">
+                        Sem.
+                    </div>
+                    {WEEKDAYS_FR.map((d, idx) => (
+                        <div
+                            key={d}
+                            className={`py-2.5 text-center text-xs font-bold uppercase tracking-wider ${
+                                idx >= 5 ? 'text-slate-500 bg-slate-950/45' : 'text-slate-300'
+                            }`}
+                        >
+                            {d}
+                        </div>
+                    ))}
+                </div>
 
+                {/* Weeks */}
+                <div className="divide-y divide-cinema-700/70">
+                    {calendarWeeks.map((week, wIdx) => {
+                        const weekInfo = getWeekInfo(parseLocalDate(week[0].iso));
                         return (
                             <div
-                                key={dateStr}
-                                onDragOver={handleDayDragOver}
-                                onDrop={(e) => handleDropOnDay(e, dateStr)}
-                                className={`rounded-xl border flex flex-col h-full min-h-[300px] transition-colors
-                                    ${isToday ? 'border-indigo-500 shadow-[0_0_15px_rgba(99,102,241,0.2)]' : 'border-cinema-700'}
-                                    ${isDragging ? 'hover:bg-cinema-700/50' : ''}
-                                    ${isWeekend && !isToday ? 'bg-black/40' : 'bg-cinema-800'}
-                                `}
+                                key={wIdx}
+                                className="grid grid-cols-[40px_repeat(7,minmax(0,1fr))] sm:grid-cols-[54px_repeat(7,minmax(0,1fr))]"
                             >
-                                {/* Day Header */}
-                                <div className={`p-3 text-center border-b ${isToday ? 'bg-indigo-500/10 border-indigo-500' : 'bg-cinema-900/50 border-cinema-700'}`}>
-                                    <div className={`text-sm font-bold uppercase ${isToday ? 'text-indigo-400' : 'text-slate-400'}`}>
-                                        {day.toLocaleDateString('fr-FR', { weekday: 'short' }).replace('.', '')}
-                                    </div>
-                                    <div className={`text-xl font-bold ${isToday ? 'text-white' : 'text-slate-200'}`}>
-                                        {day.getDate()}
-                                    </div>
+                                {/* Relative Week Label */}
+                                <div className="flex items-start justify-center pt-2 text-[10px] font-mono font-bold text-slate-500 bg-cinema-900/40 border-r border-cinema-700/60">
+                                    S{weekInfo.week}
                                 </div>
 
-                                {/* Content */}
-                                <div className="flex-1 p-3 space-y-3 overflow-y-auto">
-                                    <div className="h-full flex flex-col">
-                                        <div className="flex-1 space-y-2">
-                                            {(() => {
-                                                const targetDept = user?.department === 'PRODUCTION' ? currentDept : user?.department;
-                                                const items = getReinforcements(dateStr, targetDept as string);
-                                                const staffList = items.length ? getStaffList(items[0]) : [];
+                                {week.map((cell, dayIdx) => {
+                                    const cellEntries = getDeptEntriesForDate(cell.iso);
+                                    const pdtDay = pdtByDate[cell.iso];
+                                    const isToday = cell.iso === todayIso;
+                                    const isSelected = cell.iso === selectedCalendarDay;
+                                    const isWeekend = dayIdx >= 5;
 
-                                                // Group by linkType
-                                                const grouped = {
-                                                    PRELIGHT: staffList.filter(s => s.linkType === 'PRELIGHT'),
-                                                    SHOOTING: staffList.filter(s => !s.linkType || s.linkType === 'SHOOTING'),
-                                                    DEMONTAGE: staffList.filter(s => s.linkType === 'DEMONTAGE')
-                                                };
+                                    return (
+                                        <div
+                                            key={cell.iso}
+                                            onClick={() => setSelectedCalendarDay(cell.iso)}
+                                            onDragOver={handleDayDragOver}
+                                            onDrop={(e) => handleDropOnDay(e, cell.iso)}
+                                            className={`group min-h-[76px] sm:min-h-[112px] p-1 sm:p-1.5 border-r border-cinema-700/50 last:border-r-0 transition-colors cursor-pointer flex flex-col gap-1 ${
+                                                !cell.inMonth
+                                                    ? 'bg-slate-950/60 opacity-45'
+                                                    : isWeekend
+                                                        ? 'bg-slate-950/45 hover:bg-slate-900/60'
+                                                        : 'bg-cinema-800/40 hover:bg-cinema-700/30'
+                                            } ${isSelected ? 'ring-1 ring-inset ring-amber-400/70 bg-amber-500/5' : ''}`}
+                                        >
+                                            {/* Day Number Row */}
+                                            <div className="flex items-center justify-between gap-1">
+                                                <span
+                                                    className={`text-xs font-bold w-6 h-6 flex items-center justify-center rounded-full ${
+                                                        isToday
+                                                            ? 'bg-amber-500 text-cinema-900'
+                                                            : !cell.inMonth
+                                                                ? 'text-slate-500'
+                                                                : isWeekend
+                                                                    ? 'text-slate-400'
+                                                                    : 'text-slate-200'
+                                                    }`}
+                                                >
+                                                    {cell.day}
+                                                </span>
 
-                                                const hasAny = staffList.length > 0;
+                                                <div className="flex items-center gap-1">
+                                                    {pdtDay?.type === 'SHOOT' && pdtDay.dayNumber && (
+                                                        <span
+                                                            className="hidden sm:inline-block text-[9px] font-bold px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                                                            title={`PDT J${pdtDay.dayNumber}${pdtDay.location ? ` · ${pdtDay.location}` : ''}`}
+                                                        >
+                                                            J{pdtDay.dayNumber}
+                                                        </span>
+                                                    )}
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            setSelectedCalendarDay(cell.iso);
+                                                            openAddRenfortModal(cell.iso);
+                                                        }}
+                                                        className="hidden sm:flex opacity-0 group-hover:opacity-100 p-0.5 rounded text-slate-400 hover:text-indigo-300 hover:bg-cinema-900 transition-opacity"
+                                                        title="Ajouter un renfort ce jour"
+                                                    >
+                                                        <Plus className="h-3 w-3" />
+                                                    </button>
+                                                </div>
+                                            </div>
 
-                                                if (!hasAny) {
-                                                    return !addingToDate && (
-                                                        <div onClick={() => setAddingToDate(dateStr)} className="h-full flex flex-col items-center justify-center text-slate-600 hover:text-indigo-400 cursor-pointer transition-colors border-2 border-dashed border-cinema-700 hover:border-indigo-500/50 rounded-lg p-4 min-h-[100px]">
-                                                            <UserPlus className="h-6 w-6 mb-2" />
-                                                            <span className="text-xs font-medium">Ajouter</span>
-                                                        </div>
+                                            {/* Desktop Renfort Pills */}
+                                            <div className="hidden sm:flex flex-col gap-1 overflow-hidden">
+                                                {cellEntries.slice(0, 3).map(({ rein, staff, startDate }) => {
+                                                    const isStart = startDate === cell.iso;
+                                                    const pillColors =
+                                                        staff.linkType === 'PRELIGHT'
+                                                            ? 'bg-amber-500/20 text-amber-200 border-amber-500/40'
+                                                            : staff.linkType === 'DEMONTAGE'
+                                                                ? 'bg-red-500/20 text-red-200 border-red-500/40'
+                                                                : 'bg-indigo-500/25 text-indigo-100 border-indigo-400/45';
+                                                    const label = getRenfortReasonLabel(staff);
+                                                    return (
+                                                        <button
+                                                            key={staff.id}
+                                                            type="button"
+                                                            draggable={isStart}
+                                                            onDragStart={(e) => handleDragStart(e, staff, rein.date, rein.department as string)}
+                                                            onDragEnd={handleDragEndGlobal}
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                setSelectedCalendarDay(cell.iso);
+                                                                openViewingModal(staff, rein.department as string);
+                                                            }}
+                                                            title={`${staff.name}${staff.role ? ` — ${staff.role}` : ''}`}
+                                                            className={`w-full text-left px-1.5 py-0.5 rounded text-[10px] font-semibold border truncate flex items-center gap-1 transition-all hover:brightness-110 ${pillColors}`}
+                                                        >
+                                                            {staff.validationStatus === 'PENDING' && (
+                                                                <span className="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0" />
+                                                            )}
+                                                            <span className="truncate">
+                                                                {isStart ? label : `↳ ${label}`}
+                                                            </span>
+                                                        </button>
                                                     );
-                                                }
+                                                })}
+                                                {cellEntries.length > 3 && (
+                                                    <span className="text-[10px] text-indigo-300 font-semibold pl-1">
+                                                        +{cellEntries.length - 3} autre{cellEntries.length - 3 > 1 ? 's' : ''}
+                                                    </span>
+                                                )}
+                                            </div>
 
-                                                return (
-                                                    <div className="space-y-3">
-                                                        {/* PRELIGHT Group */}
-                                                        {grouped.PRELIGHT.length > 0 && (
-                                                            <div className="space-y-1.5">
-                                                                <div className="text-[10px] font-bold uppercase tracking-wider text-amber-400 px-2 py-0.5 bg-amber-500/10 rounded inline-block">
-                                                                    Prépa
-                                                                </div>
-                                                                {grouped.PRELIGHT.map(s => (
-                                                                    <div
-                                                                        key={s.id}
-                                                                        draggable
-                                                                        onDragStart={(e) => handleDragStart(e, s, dateStr, targetDept as string)}
-                                                                        onDragEnd={handleDragEndGlobal}
-                                                                        onClick={() => setViewingStaff(s)}
-                                                                        className="bg-amber-900/20 border-amber-700/50 px-3 py-3 rounded-lg flex justify-between items-center border hover:border-amber-600 hover:bg-amber-900/30 transition-colors cursor-pointer shadow-sm group active:cursor-grabbing cursor-grab"
-                                                                    >
-                                                                        <div className="flex flex-col min-w-0 pr-2 pointer-events-none">
-                                                                            <div className="flex items-center gap-2">
-                                                                                <div className="text-sm text-amber-100 font-bold truncate">{s.name}</div>
-                                                                                {s.validationStatus === 'PENDING' && (
-                                                                                    <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 bg-orange-500/20 text-orange-300 rounded border border-orange-500/30">
-                                                                                        À valider
-                                                                                    </span>
-                                                                                )}
-                                                                                {s.validationStatus === 'APPROVED' && (
-                                                                                    <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 bg-green-500/20 text-green-300 rounded border border-green-500/30">
-                                                                                        Validé
-                                                                                    </span>
-                                                                                )}
-                                                                            </div>
-                                                                            {s.role && <div className="text-xs text-amber-400/70 truncate">{s.role}</div>}
-                                                                        </div>
-                                                                        <button
-                                                                            onClick={(e) => { e.stopPropagation(); handleRemoveReinforcement(dateStr, targetDept as string, s.id); }}
-                                                                            className="text-amber-400/50 hover:text-red-400 opacity-0 group-hover:opacity-100 transition-opacity"
-                                                                        >
-                                                                            <X className="h-4 w-4" />
-                                                                        </button>
-                                                                    </div>
-                                                                ))}
-                                                            </div>
-                                                        )}
-
-                                                        {/* SHOOTING Group */}
-                                                        {grouped.SHOOTING.length > 0 && (
-                                                            <div className="space-y-1.5">
-                                                                <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-400 px-2 py-0.5 bg-indigo-500/10 rounded inline-block">
-                                                                    Renfort
-                                                                </div>
-                                                                {grouped.SHOOTING.map(s => (
-                                                                    <div
-                                                                        key={s.id}
-                                                                        draggable
-                                                                        onDragStart={(e) => handleDragStart(e, s, dateStr, targetDept as string)}
-                                                                        onDragEnd={handleDragEndGlobal}
-                                                                        onClick={() => setViewingStaff(s)}
-                                                                        className="bg-slate-700 px-3 py-3 rounded-lg flex justify-between items-center border border-slate-600 hover:border-slate-500 hover:bg-slate-600 transition-colors cursor-pointer shadow-sm group active:cursor-grabbing cursor-grab"
-                                                                    >
-                                                                        <div className="flex flex-col min-w-0 pr-2 pointer-events-none">
-                                                                            <div className="flex items-center gap-2">
-                                                                                <div className="text-sm text-white font-bold truncate">{s.name}</div>
-                                                                                {s.validationStatus === 'PENDING' && (
-                                                                                    <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 bg-orange-500/20 text-orange-300 rounded border border-orange-500/30">
-                                                                                        À valider
-                                                                                    </span>
-                                                                                )}
-                                                                                {s.validationStatus === 'APPROVED' && (
-                                                                                    <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 bg-green-500/20 text-green-300 rounded border border-green-500/30">
-                                                                                        Validé
-                                                                                    </span>
-                                                                                )}
-                                                                            </div>
-                                                                            {s.role && <div className="text-xs text-slate-400 truncate">{s.role}</div>}
-                                                                        </div>
-                                                                        <button
-                                                                            onClick={(e) => { e.stopPropagation(); handleRemoveReinforcement(dateStr, targetDept as string, s.id); }}
-                                                                            className="text-slate-400 hover:text-red-400 opacity-0 group-hover:opacity-100 transition-opacity"
-                                                                        >
-                                                                            <X className="h-4 w-4" />
-                                                                        </button>
-                                                                    </div>
-                                                                ))}
-                                                            </div>
-                                                        )}
-
-                                                        {/* DEMONTAGE Group */}
-                                                        {grouped.DEMONTAGE.length > 0 && (
-                                                            <div className="space-y-1.5">
-                                                                <div className="text-[10px] font-bold uppercase tracking-wider text-red-400 px-2 py-0.5 bg-red-500/10 rounded inline-block">
-                                                                    Démontage
-                                                                </div>
-                                                                {grouped.DEMONTAGE.map(s => (
-                                                                    <div
-                                                                        key={s.id}
-                                                                        draggable
-                                                                        onDragStart={(e) => handleDragStart(e, s, dateStr, targetDept as string)}
-                                                                        onDragEnd={handleDragEndGlobal}
-                                                                        onClick={() => setViewingStaff(s)}
-                                                                        className="bg-red-900/20 border-red-700/50 px-3 py-3 rounded-lg flex justify-between items-center border hover:border-red-600 hover:bg-red-900/30 transition-colors cursor-pointer shadow-sm group active:cursor-grabbing cursor-grab"
-                                                                    >
-                                                                        <div className="flex flex-col min-w-0 pr-2 pointer-events-none">
-                                                                            <div className="flex items-center gap-2">
-                                                                                <div className="text-sm text-red-100 font-bold truncate">{s.name}</div>
-                                                                                {s.validationStatus === 'PENDING' && (
-                                                                                    <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 bg-orange-500/20 text-orange-300 rounded border border-orange-500/30">
-                                                                                        À valider
-                                                                                    </span>
-                                                                                )}
-                                                                                {s.validationStatus === 'APPROVED' && (
-                                                                                    <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 bg-green-500/20 text-green-300 rounded border border-green-500/30">
-                                                                                        Validé
-                                                                                    </span>
-                                                                                )}
-                                                                            </div>
-                                                                            {s.role && <div className="text-xs text-red-400/70 truncate">{s.role}</div>}
-                                                                        </div>
-                                                                        <button
-                                                                            onClick={(e) => { e.stopPropagation(); handleRemoveReinforcement(dateStr, targetDept as string, s.id); }}
-                                                                            className="text-red-400/50 hover:text-red-400 opacity-0 group-hover:opacity-100 transition-opacity"
-                                                                        >
-                                                                            <X className="h-4 w-4" />
-                                                                        </button>
-                                                                    </div>
-                                                                ))}
-                                                            </div>
-                                                        )}
-                                                    </div>
-                                                );
-                                            })()}
+                                            {/* Mobile Dots */}
+                                            <div className="flex sm:hidden flex-wrap gap-1 mt-auto pt-1">
+                                                {cellEntries.slice(0, 5).map(({ staff }) => {
+                                                    const dotColor =
+                                                        staff.linkType === 'PRELIGHT'
+                                                            ? 'bg-amber-400'
+                                                            : staff.linkType === 'DEMONTAGE'
+                                                                ? 'bg-red-400'
+                                                                : 'bg-indigo-400';
+                                                    return (
+                                                        <span
+                                                            key={staff.id}
+                                                            className={`w-2 h-2 rounded-full ${dotColor}`}
+                                                        />
+                                                    );
+                                                })}
+                                                {pdtDay?.type === 'SHOOT' && pdtDay.dayNumber && (
+                                                    <span className="text-[8px] leading-none font-bold px-1 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                                                        J{pdtDay.dayNumber}
+                                                    </span>
+                                                )}
+                                            </div>
                                         </div>
-
-
-                                        {/* Mini Add Button */}
-                                        {addingToDate !== dateStr && getReinforcements(dateStr, user?.department === 'PRODUCTION' ? currentDept : user?.department || '').length > 0 && (
-                                            <button
-                                                onClick={() => setAddingToDate(dateStr)}
-                                                className="mt-2 w-full py-2 flex items-center justify-center gap-2 text-xs text-slate-500 hover:text-indigo-400 hover:bg-cinema-700/30 rounded-lg transition-colors border border-transparent hover:border-cinema-700"
-                                            >
-                                                <UserPlus className="h-3 w-3" />
-                                                Ajouter
-                                            </button>
-                                        )}
-                                    </div>
-                                </div>
+                                    );
+                                })}
                             </div>
                         );
                     })}
                 </div>
+            </div>
+
+            {/* Selected Day Detail Panel (Below Calendar, like RetroPlanningCalendar & Logistics) */}
+            <div className="bg-cinema-800 rounded-xl border border-cinema-700 p-4 sm:p-5 space-y-4 shadow-lg">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-cinema-700">
+                    <div className="flex items-center gap-2.5 flex-wrap">
+                        <Calendar className="h-5 w-5 text-indigo-400 shrink-0" />
+                        <h3 className="text-base sm:text-lg font-bold text-white capitalize">
+                            {selectedDayDateObj.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
+                        </h3>
+                        {selectedDayPdt?.type === 'SHOOT' && selectedDayPdt.dayNumber && (
+                            <span className="text-xs font-bold px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                J{selectedDayPdt.dayNumber}{selectedDayPdt.location ? ` · ${selectedDayPdt.location}` : ''}
+                            </span>
+                        )}
+                    </div>
+                    <button
+                        onClick={() => openAddRenfortModal(selectedCalendarDay)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 text-xs font-bold transition-colors"
+                    >
+                        <Plus className="h-3.5 w-3.5" />
+                        Ajouter ce jour
+                    </button>
+                </div>
+
+                {selectedDayEntries.length === 0 ? (
+                    <div className="py-6 text-center space-y-2">
+                        <p className="text-sm text-slate-400">
+                            {effectiveCalendarFilter === 'ALL'
+                                ? 'Aucun renfort prévu ce jour.'
+                                : <>Aucun renfort prévu pour <strong className="text-slate-200">{activeManageDept}</strong> ce jour.</>}
+                        </p>
+                        <button
+                            onClick={() => openAddRenfortModal(selectedCalendarDay)}
+                            className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-300 hover:text-indigo-200 underline"
+                        >
+                            <UserPlus className="h-3.5 w-3.5" />
+                            Planifier un renfort le {selectedDayDateObj.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })}
+                        </button>
+                    </div>
+                ) : (
+                    <div className="flex flex-col gap-3">
+                        {selectedDayEntries.map(({ rein, staff }) => {
+                            const variant: 'amber' | 'indigo' | 'red' =
+                                staff.linkType === 'PRELIGHT'
+                                    ? 'amber'
+                                    : staff.linkType === 'DEMONTAGE'
+                                        ? 'red'
+                                        : 'indigo';
+                            const cardClasses =
+                                variant === 'amber'
+                                    ? 'bg-amber-900/20 border-amber-700/50 hover:border-amber-600'
+                                    : variant === 'red'
+                                        ? 'bg-red-900/20 border-red-700/50 hover:border-red-600'
+                                        : 'bg-slate-700/70 border-slate-600 hover:border-indigo-400/60';
+                            const iconColor =
+                                variant === 'amber'
+                                    ? 'text-amber-300'
+                                    : variant === 'red'
+                                        ? 'text-red-300'
+                                        : 'text-indigo-300';
+
+                            return (
+                                <div
+                                    key={`${rein.id}_${staff.id}`}
+                                    draggable
+                                    onDragStart={(e) => handleDragStart(e, staff, rein.date, rein.department as string)}
+                                    onDragEnd={handleDragEndGlobal}
+                                    onClick={() => openViewingModal(staff, rein.department as string)}
+                                    className={`${cardClasses} px-3.5 py-3 rounded-lg border transition-colors cursor-pointer shadow-sm min-w-0 w-full overflow-hidden`}
+                                >
+                                    <div className="flex items-start justify-between gap-2 min-w-0">
+                                        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                            <User className={`h-4 w-4 shrink-0 mt-0.5 ${iconColor}`} />
+                                            <div className="flex flex-col min-w-0 flex-1">
+                                                <div className="flex items-center gap-2 flex-wrap min-w-0">
+                                                    <span className="font-semibold text-white break-words">{staff.name}</span>
+                                                    {effectiveCalendarFilter === 'ALL' && (
+                                                        <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-200 border border-indigo-400/40 shrink-0">
+                                                            {rein.department}
+                                                        </span>
+                                                    )}
+                                                    {renderValidationBadge(staff, rein.date, rein.department as string)}
+                                                    {renderDateRangePill(rein.date, staff.endDate)}
+                                                </div>
+                                                {staff.role && (
+                                                    <span className="text-xs text-slate-300/80 break-words mt-0.5">{staff.role}</span>
+                                                )}
+                                            </div>
+                                        </div>
+                                        <div className="flex items-center gap-1 shrink-0">
+                                            <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    openViewingModal(staff, rein.department as string, { startEditingMain: true });
+                                                }}
+                                                className="p-1.5 text-slate-300 hover:text-white hover:bg-white/10 rounded transition-colors"
+                                                title="Modifier cette demande (dates, titre, notes, département)"
+                                            >
+                                                <Edit2 className="h-4 w-4" />
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    handleRemoveReinforcement(rein.date, rein.department as string, staff.id);
+                                                }}
+                                                className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-red-500/10 rounded transition-colors"
+                                                title="Supprimer toute cette demande de renfort"
+                                            >
+                                                <X className="h-4 w-4" />
+                                            </button>
+                                        </div>
+                                    </div>
+                                    {renderPosteSlotsGrid(staff, rein.date, rein.department as string, variant)}
+                                </div>
+                            );
+                        })}
+                    </div>
+                )}
             </div>
 
             {/* DETAILS MODAL FOR STANDARD VIEW */}
@@ -1654,10 +3172,59 @@ export const RenfortsWidget: React.FC = () => {
                             </button>
                         </div>
 
-                        <div className="bg-indigo-500/10 border border-indigo-500/20 rounded-lg p-3 text-indigo-300 text-sm font-medium flex items-center gap-2">
-                            <Calendar className="h-4 w-4" />
-                            {new Date(addingToDate).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}
+                        <div className="bg-indigo-500/10 border border-indigo-500/20 rounded-lg p-3 space-y-2.5">
+                            <div className="text-indigo-300 text-sm font-medium flex items-center gap-2">
+                                <Calendar className="h-4 w-4 shrink-0" />
+                                <span>Du {parseLocalDate(addingToDate).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}</span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <label className="text-xs font-medium text-slate-400 shrink-0">Au (optionnel) :</label>
+                                <input
+                                    type="date"
+                                    min={addingToDate}
+                                    value={newEndDate}
+                                    onChange={e => setNewEndDate(e.target.value)}
+                                    className="flex-1 bg-cinema-900 border border-cinema-700 rounded-lg px-2.5 py-1 text-xs text-white focus:outline-none focus:border-indigo-500"
+                                />
+                                {newEndDate && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setNewEndDate('')}
+                                        className="text-xs text-slate-400 hover:text-white px-1"
+                                        title="Revenir à 1 seul jour"
+                                    >
+                                        <X className="h-3.5 w-3.5" />
+                                    </button>
+                                )}
+                            </div>
                         </div>
+
+                        {user?.department === 'PRODUCTION' && (
+                            <div className="space-y-1.5">
+                                <label className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                                    Département de la demande
+                                </label>
+                                <select
+                                    value={newTargetDept || activeManageDept}
+                                    onChange={e => {
+                                        const nextDept = e.target.value;
+                                        setNewTargetDept(nextDept);
+                                        setProdManageDept(nextDept);
+                                        const allSlotsEmpty = newPosteSlots.every(
+                                            s => !(s.name || '').trim() && !(s.phone || '').trim() && !(s.email || '').trim()
+                                        );
+                                        if (allSlotsEmpty) {
+                                            setNewPosteSlots(createDefaultSlots(`new_${Date.now()}`, nextDept));
+                                        }
+                                    }}
+                                    className="w-full bg-cinema-900 border border-indigo-500/40 rounded-lg px-3 py-2 text-sm font-semibold text-indigo-200 focus:outline-none focus:border-indigo-400"
+                                >
+                                    {allDepartmentOptions.map(deptOpt => (
+                                        <option key={deptOpt} value={deptOpt}>{deptOpt}</option>
+                                    ))}
+                                </select>
+                            </div>
+                        )}
 
                         {/* 2 ESSENTIAL FIELDS UP FRONT */}
                         <div className="space-y-4">
@@ -1684,11 +3251,11 @@ export const RenfortsWidget: React.FC = () => {
 
                             <div className="space-y-1.5">
                                 <label className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                                    2. Poste / Fonction
+                                    2. Précision / Notes (optionnel)
                                 </label>
                                 <input
                                     type="text"
-                                    placeholder="Ex: 2e AC, Électricien, Machiniste..."
+                                    placeholder="Ex: Rig 3D Infrarouge, 2nd Unit Bataille..."
                                     className="w-full bg-cinema-900 border border-cinema-700 rounded-lg px-4 py-2.5 text-white focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all placeholder:text-slate-600"
                                     value={newRole}
                                     onChange={e => setNewRole(e.target.value)}
@@ -1696,6 +3263,97 @@ export const RenfortsWidget: React.FC = () => {
                                         if (e.key === 'Enter' && newName.trim()) handleAddReinforcement(addingToDate);
                                     }}
                                 />
+                            </div>
+
+                            {/* 3. POSTE SLOTS (1er, 2nd, 3ème) WITH DELETE BUTTON */}
+                            <div className="space-y-2">
+                                <div className="flex items-center justify-between">
+                                    <label className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                                        3. Postes demandés ({newPosteSlots.length})
+                                    </label>
+                                    <button
+                                        type="button"
+                                        onClick={() => setNewPosteSlots(prev => [
+                                            ...prev,
+                                            {
+                                                id: `new_slot_${Date.now()}_${prev.length}`,
+                                                role: `${prev.length + 1}ème poste`,
+                                                name: '',
+                                                phone: '',
+                                                email: ''
+                                            }
+                                        ])}
+                                        className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-300 hover:text-indigo-200"
+                                    >
+                                        <Plus className="h-3.5 w-3.5" /> Ajouter un poste
+                                    </button>
+                                </div>
+                                {newPosteSlots.length > 0 ? (
+                                    <div className="space-y-2">
+                                        {newPosteSlots.map((slot, idx) => (
+                                            <div key={slot.id} className="flex items-center gap-2 bg-cinema-900/70 p-2 rounded-lg border border-cinema-700">
+                                                <input
+                                                    type="text"
+                                                    value={slot.role || ''}
+                                                    onChange={e => {
+                                                        const val = e.target.value;
+                                                        setNewPosteSlots(prev => prev.map((item, i) => i === idx ? { ...item, role: val } : item));
+                                                    }}
+                                                    placeholder="Poste"
+                                                    className="w-28 sm:w-32 bg-cinema-800 border border-cinema-700 rounded px-2.5 py-1.5 text-xs font-semibold text-indigo-200 focus:outline-none focus:border-indigo-500"
+                                                />
+                                                <div className="relative flex-1 min-w-0">
+                                                    <input
+                                                        type="text"
+                                                        value={slot.name || ''}
+                                                        onFocus={() => setActiveBibleField(`new-slot-${slot.id}`)}
+                                                        onBlur={() => setActiveBibleField(prev => prev === `new-slot-${slot.id}` ? null : prev)}
+                                                        onChange={e => {
+                                                            const val = e.target.value;
+                                                            setNewPosteSlots(prev => prev.map((item, i) => i === idx ? { ...item, name: val } : item));
+                                                            setActiveBibleField(`new-slot-${slot.id}`);
+                                                        }}
+                                                        onKeyDown={e => {
+                                                            if (e.key === 'Escape') setActiveBibleField(null);
+                                                        }}
+                                                        placeholder="Nom (Bible ou libre)"
+                                                        className="w-full bg-cinema-800 border border-cinema-700 rounded px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-500 placeholder:text-slate-500"
+                                                    />
+                                                    {renderBibleDropdown(
+                                                        `new-slot-${slot.id}`,
+                                                        slot.name || '',
+                                                        user?.department === 'PRODUCTION' ? (newTargetDept || activeManageDept) : (user?.department as string),
+                                                        (contact) => {
+                                                            setNewPosteSlots(prev => prev.map((item, i) =>
+                                                                i === idx
+                                                                    ? {
+                                                                        ...item,
+                                                                        name: contact.fullName,
+                                                                        role: item.role || contact.role,
+                                                                        phone: contact.phone || item.phone || '',
+                                                                        email: contact.email || item.email || ''
+                                                                    }
+                                                                    : item
+                                                            ));
+                                                        },
+                                                        'right',
+                                                        slot.role
+                                                    )}
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setNewPosteSlots(prev => prev.filter((_, i) => i !== idx))}
+                                                    className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-red-500/10 rounded transition-colors shrink-0"
+                                                    title="Supprimer ce poste si pas besoin"
+                                                >
+                                                    <Trash2 className="h-3.5 w-3.5" />
+                                                </button>
+                                            </div>
+                                        ))}
+                                    </div>
+                                ) : (
+                                    <p className="text-xs text-slate-500 italic">Aucun poste détaillé sélectionné (tu pourras en ajouter après).</p>
+                                )}
                             </div>
                         </div>
 

@@ -1036,7 +1036,7 @@ export const RetroPlanningCalendar: React.FC = () => {
                 <div
                   key={d}
                   className={`py-2.5 text-center text-xs font-bold uppercase tracking-wider ${
-                    idx >= 5 ? 'text-slate-500' : 'text-slate-300'
+                    idx >= 5 ? 'text-slate-500 bg-slate-950/45' : 'text-slate-300'
                   }`}
                 >
                   {d}
@@ -1058,12 +1058,13 @@ export const RetroPlanningCalendar: React.FC = () => {
                       {relWeek !== null ? `S${relWeek}` : `S${wIdx + 1}`}
                     </div>
 
-                    {week.map((cell) => {
+                    {week.map((cell, dayIdx) => {
                       const dayEvents = getEventsForDate(cell.iso);
                       const pdtDay = showPdtOverlay ? pdtByDate[cell.iso] : undefined;
                       const logCount = showLogisticsOverlay ? logisticsByDate[cell.iso] || 0 : 0;
                       const isToday = cell.iso === todayIso;
                       const isSelected = cell.iso === selectedDay;
+                      const isWeekend = dayIdx >= 5;
                       const hasDayAlert = dayEvents.some(
                         (e) => Boolean(e.alertNote) && !e.alertResolved && e.status !== 'DONE'
                       );
@@ -1073,7 +1074,11 @@ export const RetroPlanningCalendar: React.FC = () => {
                           key={cell.iso}
                           onClick={() => setSelectedDay(cell.iso)}
                           className={`group min-h-[76px] sm:min-h-[120px] p-1 sm:p-1.5 border-r border-cinema-700/50 last:border-r-0 transition-colors cursor-pointer flex flex-col gap-1 ${
-                            !cell.inMonth ? 'bg-cinema-950/50 opacity-45' : 'bg-cinema-800/40 hover:bg-cinema-700/30'
+                            !cell.inMonth
+                              ? 'bg-slate-950/60 opacity-45'
+                              : isWeekend
+                                ? 'bg-slate-950/45 hover:bg-slate-900/60'
+                                : 'bg-cinema-800/40 hover:bg-cinema-700/30'
                           } ${isSelected ? 'ring-1 ring-inset ring-amber-400/70 bg-amber-500/5' : ''}`}
                         >
                           {/* Day Number Row */}
@@ -1082,9 +1087,11 @@ export const RetroPlanningCalendar: React.FC = () => {
                               className={`text-xs font-bold w-6 h-6 flex items-center justify-center rounded-full ${
                                 isToday
                                   ? 'bg-amber-500 text-cinema-900'
-                                  : cell.inMonth
-                                    ? 'text-slate-200'
-                                    : 'text-slate-500'
+                                  : !cell.inMonth
+                                    ? 'text-slate-500'
+                                    : isWeekend
+                                      ? 'text-slate-400'
+                                      : 'text-slate-200'
                               }`}
                             >
                               {cell.day}
