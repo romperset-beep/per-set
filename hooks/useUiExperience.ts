@@ -71,7 +71,7 @@ export const ESSENTIAL_TABS_BY_PHASE: Record<ProjectPhase, string[]> = {
 };
 
 export const ESSENTIAL_WIDGETS_BY_PHASE: Record<ProjectPhase, string[]> = {
-  PREP: ['retro-planning', 'logistics', 'renforts', 'team', 'my-lists', 'social'],
+  PREP: ['retro-planning', 'pdt-manager', 'logistics', 'renforts', 'team', 'my-lists', 'social'],
   SHOOT: ['callsheets', 'timesheet', 'logistics', 'renforts', 'inventory', 'orders', 'catering', 'social'],
   WRAP: ['buyback', 'expenses', 'inventory', 'social', 'logistics', 'team'],
 };

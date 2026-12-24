@@ -18,13 +18,43 @@ import { CSS } from '@dnd-kit/utilities';
 
 // --- Widget Components ---
 
-// Theme Enums
-// Theme Enums
-const THEME_CLASSES = {
-    QUOTIDIEN: "w-full h-full bg-cinema-800 p-6 rounded-xl text-white shadow-lg border border-cinema-700 text-left hover:bg-cinema-700 transition-colors group",
-    PRODUCTION: "w-full h-full bg-gradient-to-br from-[#4c1d95] to-cinema-900 p-6 rounded-xl text-white shadow-lg border border-purple-500/50 text-left hover:from-[#5b21b6] transition-colors group",
-    COMPTE: "w-full h-full bg-gradient-to-br from-[#831843] to-cinema-900 p-6 rounded-xl text-white shadow-lg border border-pink-500/50 text-left hover:from-[#9d174d] transition-colors group"
-};
+// Unified compact tile style (all dashboard modules use this sleek compact card)
+interface CompactTileProps {
+    onClick: () => void;
+    icon: React.ReactNode;
+    iconClass: string;
+    title: string;
+    subtitle: string;
+    alertCount?: number;
+    alertDetail?: string;
+}
+
+const CompactTile: React.FC<CompactTileProps> = ({
+    onClick,
+    icon,
+    iconClass,
+    title,
+    subtitle,
+    alertCount = 0,
+    alertDetail,
+}) => (
+    <button
+        onClick={onClick}
+        className="relative w-full h-full flex items-center gap-3 p-3.5 rounded-xl bg-cinema-800 hover:bg-cinema-700/80 border border-cinema-700 hover:border-slate-500 transition-all text-left group shadow-sm"
+    >
+        <div className={`p-2.5 rounded-lg border shrink-0 transition-transform group-hover:scale-105 ${iconClass}`}>
+            {icon}
+        </div>
+        <div className="min-w-0 flex-1 pr-4">
+            <div className="text-sm font-bold text-white truncate">{title}</div>
+            <div className="text-[11px] text-slate-400 truncate mt-0.5">{subtitle}</div>
+            {alertCount > 0 && alertDetail && (
+                <div className="text-[10px] text-red-400 font-semibold truncate mt-0.5">{alertDetail}</div>
+            )}
+        </div>
+        <AlertBadge count={alertCount} size="sm" className="absolute top-2 right-2" />
+    </button>
+);
 
 const SortableWidget = ({ id, children }: { id: string, children: React.ReactNode }) => {
     const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
@@ -37,34 +67,45 @@ const SortableWidget = ({ id, children }: { id: string, children: React.ReactNod
     };
     return (
         <div ref={setNodeRef} style={style} className="h-full relative group/widget">
-            {/* Visual Drag Handle - NOW ACTS AS THE TRIGGER */}
+            {/* Subtle Drag Handle (visible on hover) */}
             <div
                 {...attributes}
                 {...listeners}
-                className="absolute top-2 left-1/2 -translate-x-1/2 z-20 text-white/50 bg-black/20 rounded-full px-4 py-1 cursor-grab active:cursor-grabbing touch-none hover:bg-black/40 transition-colors"
-                title="Déplacer le widget"
+                className="absolute top-1 left-1/2 -translate-x-1/2 z-20 text-white/40 bg-black/25 rounded-full px-2.5 py-0.5 cursor-grab active:cursor-grabbing touch-none opacity-0 group-hover/widget:opacity-100 hover:text-white hover:bg-black/45 transition-opacity"
+                title="Maintenir pour déplacer"
             >
-                <GripHorizontal className="h-4 w-4" />
+                <GripHorizontal className="h-3.5 w-3.5" />
             </div>
             {children}
         </div>
     );
 };
 
+const PDTWidget = ({ onClick }: { onClick: () => void }) => {
+    const { project } = useProject();
+    const shootDays = (project.pdtDays || []).filter(d => d.type === 'SHOOT').length;
+    return (
+        <CompactTile
+            onClick={onClick}
+            icon={<CalendarRange className="h-5 w-5" />}
+            iconClass="text-emerald-400 bg-emerald-500/15 border-emerald-500/30"
+            title="Grille PDT"
+            subtitle={shootDays > 0 ? `${shootDays} j. tournage` : 'Plan de travail'}
+        />
+    );
+};
+
 const OrdersWidget = ({ onClick }: { onClick: () => void }) => {
     const alerts = useAlertCounts();
     return (
-        <button onClick={onClick} className={THEME_CLASSES.QUOTIDIEN}>
-            <div className="flex justify-between items-start">
-                <h3 className="text-lg font-semibold opacity-70">Gestion Commandes</h3>
-                <div className="relative">
-                    <ClipboardList className="h-6 w-6 text-red-500 group-hover:scale-110 transition-transform" />
-                    <AlertBadge count={alerts.orders} size="md" className="absolute -top-2.5 -right-2.5 ring-2 ring-cinema-800" />
-                </div>
-            </div>
-            <p className="text-4xl font-bold mt-2 text-red-500">{alerts.orders}</p>
-            <p className="text-xs text-slate-400 mt-1">Demandes en attente</p>
-        </button>
+        <CompactTile
+            onClick={onClick}
+            icon={<ClipboardList className="h-5 w-5" />}
+            iconClass="text-red-400 bg-red-500/15 border-red-500/30"
+            title="Commandes"
+            subtitle={`${alerts.orders} en attente`}
+            alertCount={alerts.orders}
+        />
     );
 };
 
@@ -74,43 +115,35 @@ const InventoryWidget = ({ onClick }: { onClick: () => void }) => {
     const filteredItems = currentDept === 'PRODUCTION'
         ? project.items
         : project.items.filter(i => i.department === currentDept);
+    const stockCount = filteredItems.filter(
+        i => i.purchased && (!i.surplusAction || i.surplusAction === SurplusAction.NONE) && i.quantityCurrent > 0
+    ).length;
 
     return (
-        <button onClick={onClick} className={THEME_CLASSES.QUOTIDIEN}>
-            <div className="flex justify-between items-start">
-                <h3 className="text-lg font-semibold opacity-90">Consommables {currentDept !== 'PRODUCTION' && `(${currentDept})`}</h3>
-                <div className="relative">
-                    <Package className="h-6 w-6 text-emerald-400 group-hover:scale-110 transition-transform" />
-                    <AlertBadge count={alerts.inventory} size="md" className="absolute -top-2.5 -right-2.5 ring-2 ring-cinema-800" />
-                </div>
-            </div>
-            <p className="text-4xl font-bold mt-2">
-                {filteredItems.filter(i => i.purchased && (!i.surplusAction || i.surplusAction === SurplusAction.NONE) && i.quantityCurrent > 0).length} <span className="text-lg opacity-50 font-normal">articles</span>
-            </p>
-            <p className="text-xs mt-2 opacity-70">Cliquez pour voir l'inventaire</p>
-            {alerts.inventory > 0 && (
-                <p className="text-xs text-red-400 font-semibold mt-1">
-                    {alerts.inventory} article{alerts.inventory > 1 ? 's' : ''} à réceptionner
-                </p>
-            )}
-        </button>
+        <CompactTile
+            onClick={onClick}
+            icon={<Package className="h-5 w-5" />}
+            iconClass="text-emerald-400 bg-emerald-500/15 border-emerald-500/30"
+            title={currentDept !== 'PRODUCTION' ? `Consommables (${currentDept})` : 'Consommables'}
+            subtitle={`${stockCount} article${stockCount > 1 ? 's' : ''}`}
+            alertCount={alerts.inventory}
+            alertDetail={alerts.inventory > 0 ? `${alerts.inventory} à réceptionner` : undefined}
+        />
     );
 };
 
 const CallSheetWidget = ({ onClick }: { onClick: () => void }) => (
-    <button onClick={onClick} className={THEME_CLASSES.QUOTIDIEN}>
-        <div className="flex justify-between items-start">
-            <h3 className="text-lg font-semibold opacity-70">Feuilles de Service</h3>
-            <FileText className="h-6 w-6 text-blue-300 group-hover:scale-110 transition-transform" />
-        </div>
-        <p className="text-4xl font-bold mt-2 text-blue-300"><span className="text-2xl">PDF</span></p>
-        <p className="text-xs text-slate-400 mt-1">Planning journalier</p>
-    </button>
+    <CompactTile
+        onClick={onClick}
+        icon={<FileText className="h-5 w-5" />}
+        iconClass="text-blue-300 bg-blue-500/15 border-blue-500/30"
+        title="Feuilles de Service"
+        subtitle="Planning journalier · PDF"
+    />
 );
 
 const HoursWidget = ({ onClick }: { onClick: () => void }) => {
     const { project, user } = useProject();
-    // Logic extracted
     const formatted = React.useMemo(() => {
         const { week: currentWeek, year: currentYear } = getISOWeekAndYear(new Date());
 
@@ -127,14 +160,13 @@ const HoursWidget = ({ onClick }: { onClick: () => void }) => {
     }, [project.timeLogs, user]);
 
     return (
-        <button onClick={onClick} className={THEME_CLASSES.QUOTIDIEN}>
-            <div className="flex justify-between items-start">
-                <h3 className="text-lg font-semibold opacity-70">Feuilles d'heures</h3>
-                <Clock className="h-6 w-6 text-blue-400 group-hover:scale-110 transition-transform" />
-            </div>
-            <div className="mt-2"><p className="text-4xl font-bold text-blue-400">{formatted}</p></div>
-            <p className="text-xs text-slate-400 mt-1">Total Semaine en cours</p>
-        </button>
+        <CompactTile
+            onClick={onClick}
+            icon={<Clock className="h-5 w-5" />}
+            iconClass="text-blue-400 bg-blue-500/15 border-blue-500/30"
+            title="Feuilles d'heures"
+            subtitle={`${formatted} cette semaine`}
+        />
     );
 };
 
@@ -167,22 +199,15 @@ const RenfortsWidget = ({ onClick }: { onClick: () => void }) => {
     }, [project.reinforcements, currentDept]);
 
     return (
-        <button onClick={onClick} className={THEME_CLASSES.QUOTIDIEN}>
-            <div className="flex justify-between items-start">
-                <h3 className="text-lg font-semibold opacity-70">Renforts</h3>
-                <div className="relative">
-                    <Users className="h-6 w-6 text-indigo-400 group-hover:scale-110 transition-transform" />
-                    <AlertBadge count={alerts.renforts} size="md" className="absolute -top-2.5 -right-2.5 ring-2 ring-cinema-800" />
-                </div>
-            </div>
-            <div className="mt-2 text-4xl font-bold text-indigo-400">{count}</div>
-            <p className="text-xs text-slate-400 mt-1">Renforts cette semaine</p>
-            {alerts.renforts > 0 && (
-                <p className="text-xs text-red-400 font-semibold mt-1">
-                    {alerts.renforts} demande{alerts.renforts > 1 ? 's' : ''} à valider
-                </p>
-            )}
-        </button>
+        <CompactTile
+            onClick={onClick}
+            icon={<Users className="h-5 w-5" />}
+            iconClass="text-indigo-400 bg-indigo-500/15 border-indigo-500/30"
+            title="Renforts"
+            subtitle={count > 0 ? `${count} cette semaine` : 'Équipe & 2nd Unit'}
+            alertCount={alerts.renforts}
+            alertDetail={alerts.renforts > 0 ? `${alerts.renforts} à valider` : undefined}
+        />
     );
 };
 
@@ -195,30 +220,20 @@ const LogisticsWidget = ({ onClick }: { onClick: () => void }) => {
         if (!l.date || l.date < todayIso) return false;
         if (l.type === 'usage' || l.status === 'CANCELLED' || l.status === 'COMPLETED') return false;
 
-        // Production & Régie see all
         if (currentDept === 'PRODUCTION' || currentDept === 'Régie' || currentDept === 'REGIE') return true;
-
-        // Others see only their requests
         return l.department === currentDept;
     }).length;
 
     return (
-        <button onClick={onClick} className={THEME_CLASSES.QUOTIDIEN}>
-            <div className="flex justify-between items-start">
-                <h3 className="text-lg font-semibold opacity-70">Aller-Retour Matériel</h3>
-                <div className="relative">
-                    <Truck className="h-6 w-6 text-amber-400 group-hover:scale-110 transition-transform" />
-                    <AlertBadge count={alerts.logistics} size="md" className="absolute -top-2.5 -right-2.5 ring-2 ring-cinema-800" />
-                </div>
-            </div>
-            <div className="mt-2 text-4xl font-bold text-amber-400">{upcoming}</div>
-            <p className="text-xs text-slate-400 mt-1">À venir</p>
-            {alerts.logistics > 0 && (
-                <p className="text-xs text-red-400 font-semibold mt-1">
-                    {alerts.logistics} alerte{alerts.logistics > 1 ? 's' : ''} à traiter
-                </p>
-            )}
-        </button>
+        <CompactTile
+            onClick={onClick}
+            icon={<Truck className="h-5 w-5" />}
+            iconClass="text-sky-400 bg-sky-500/15 border-sky-500/30"
+            title="Matériel"
+            subtitle={`${upcoming} transport${upcoming > 1 ? 's' : ''} à venir`}
+            alertCount={alerts.logistics}
+            alertDetail={alerts.logistics > 0 ? `${alerts.logistics} à traiter` : undefined}
+        />
     );
 };
 
@@ -230,31 +245,27 @@ const EnergyWidget = ({ onClick }: { onClick: () => void }) => {
     const hours = todayLog?.generatorHours || 0;
 
     return (
-        <button onClick={onClick} className={THEME_CLASSES.QUOTIDIEN}>
-            <div className="flex justify-between items-start">
-                <h3 className="text-lg font-semibold opacity-70">Énergie</h3>
-                <Zap className="h-6 w-6 text-yellow-400 group-hover:scale-110 transition-transform" />
-            </div>
-            <div className="mt-2 text-4xl font-bold text-yellow-400">{hours}h</div>
-            <p className="text-xs text-slate-400 mt-1">Groupe aujourd'hui</p>
-        </button>
+        <CompactTile
+            onClick={onClick}
+            icon={<Zap className="h-5 w-5" />}
+            iconClass="text-yellow-400 bg-yellow-500/15 border-yellow-500/30"
+            title="Énergie"
+            subtitle={`${hours}h groupe aujourd'hui`}
+        />
     );
 };
-
-
 
 const CateringWidget = ({ onClick }: { onClick: () => void }) => {
     const { project } = useProject();
     const todayCount = project.cateringLogs?.filter(l => l.date === toLocalDateStr() && l.hasEaten).length || 0;
     return (
-        <button onClick={onClick} className={THEME_CLASSES.QUOTIDIEN}>
-            <div className="flex justify-between items-start">
-                <h3 className="text-lg font-semibold opacity-70">REPAS</h3>
-                <Utensils className="h-6 w-6 text-orange-400 group-hover:scale-110 transition-transform" />
-            </div>
-            <p className="text-4xl font-bold mt-2 text-orange-400">{todayCount}</p>
-            <p className="text-xs text-slate-400 mt-1">Repas d'aujourd'hui</p>
-        </button>
+        <CompactTile
+            onClick={onClick}
+            icon={<Utensils className="h-5 w-5" />}
+            iconClass="text-orange-400 bg-orange-500/15 border-orange-500/30"
+            title="REPAS"
+            subtitle={`${todayCount} aujourd'hui`}
+        />
     );
 };
 
@@ -267,22 +278,15 @@ const ExpensesWidget = ({ onClick }: { onClick: () => void }) => {
         : (expenseReports?.filter(r => r.submittedBy === user?.name).length || 0);
 
     return (
-        <button onClick={onClick} className={THEME_CLASSES.PRODUCTION}>
-            <div className="flex justify-between items-start">
-                <h3 className="text-lg font-semibold opacity-70">Note de Frais</h3>
-                <div className="relative">
-                    <Receipt className="h-6 w-6 text-purple-400 group-hover:scale-110 transition-transform" />
-                    <AlertBadge count={alerts.expenses} size="md" className="absolute -top-2.5 -right-2.5 ring-2 ring-[#4c1d95]" />
-                </div>
-            </div>
-            <p className="text-4xl font-bold mt-2 text-purple-400">{count}</p>
-            <p className="text-xs text-slate-400 mt-1">Justificatifs & Remboursements</p>
-            {alerts.expenses > 0 && (
-                <p className="text-xs text-red-400 font-semibold mt-1">
-                    {alerts.expenses} note{alerts.expenses > 1 ? 's' : ''} à valider
-                </p>
-            )}
-        </button>
+        <CompactTile
+            onClick={onClick}
+            icon={<Receipt className="h-5 w-5" />}
+            iconClass="text-purple-400 bg-purple-500/15 border-purple-500/30"
+            title="Notes de Frais"
+            subtitle={`${count} fiche${count > 1 ? 's' : ''}`}
+            alertCount={alerts.expenses}
+            alertDetail={alerts.expenses > 0 ? `${alerts.expenses} à valider` : undefined}
+        />
     );
 };
 
@@ -290,70 +294,55 @@ const TeamWidget = ({ onClick }: { onClick: () => void }) => {
     const { userProfiles, project } = useProject();
     const { offlineMembers } = useTeam();
 
-    // Filter profiles belonging to THIS project
     const projectMembers = userProfiles.filter(profile => {
         const p = profile as any;
-
-        // Safety check
         if (!project?.id) return false;
-
-        // Case 1: Active project
         if (p.currentProjectId === project.id) return true;
-
-        // Case 2: Project in history
         if (p.projectHistory && Array.isArray(p.projectHistory)) {
             if (p.projectHistory.some((h: any) => h.projectId === project.id || h.id === project.id)) return true;
         }
-
-        // Case 3: Explicitly in project members map
         if (project.members && project.members[profile.id]) return true;
-
         return false;
     });
 
-    // Total Count = Real Members + Offline Members
     const totalCount = projectMembers.length + offlineMembers.length;
 
     return (
-        <button onClick={onClick} className={THEME_CLASSES.QUOTIDIEN}>
-            <div className="flex justify-between items-start">
-                <h3 className="text-lg font-semibold opacity-70">Bible Équipe Tournage</h3>
-                <Users className="h-6 w-6 text-green-400 group-hover:scale-110 transition-transform" />
-            </div>
-            <p className="text-4xl font-bold mt-2 text-green-400">{totalCount}</p>
-            <p className="text-xs text-slate-400 mt-1">Annuaire & Fiches</p>
-        </button>
+        <CompactTile
+            onClick={onClick}
+            icon={<Users className="h-5 w-5" />}
+            iconClass="text-green-400 bg-green-500/15 border-green-500/30"
+            title="Bible Équipe"
+            subtitle={`${totalCount} fiches`}
+        />
     );
 };
 
 const BuyBackWidget = ({ onClick }: { onClick: () => void }) => {
     const { buyBackItems } = useMarketplace();
+    const available = buyBackItems?.filter(i => i.status === 'AVAILABLE').length || 0;
     return (
-        <button onClick={onClick} className={THEME_CLASSES.PRODUCTION}>
-            <div className="flex justify-between items-start">
-                <h3 className="text-lg font-semibold opacity-70">Ventes à l'équipe</h3>
-                <ShoppingBag className="h-6 w-6 text-yellow-400 group-hover:scale-110 transition-transform" />
-            </div>
-            <p className="text-4xl font-bold mt-2 text-yellow-400">{buyBackItems?.filter(i => i.status === 'AVAILABLE').length || 0}</p>
-            <p className="text-xs text-slate-400 mt-1">Zone de réemploi interne</p>
-        </button>
+        <CompactTile
+            onClick={onClick}
+            icon={<ShoppingBag className="h-5 w-5" />}
+            iconClass="text-yellow-400 bg-yellow-500/15 border-yellow-500/30"
+            title="Ventes équipe"
+            subtitle={`${available} disponible${available > 1 ? 's' : ''}`}
+        />
     );
 };
 
 const SocialWidget = ({ onClick }: { onClick: () => void }) => {
     const alerts = useAlertCounts();
     return (
-        <button onClick={onClick} className={THEME_CLASSES.COMPTE}>
-            <div className="flex justify-between items-start">
-                <h3 className="text-lg font-semibold opacity-70">Messagerie</h3>
-                <div className="relative">
-                    <MessageSquare className="h-6 w-6 text-pink-500 group-hover:scale-110 transition-transform" />
-                    <AlertBadge count={alerts.social} size="md" className="absolute -top-2.5 -right-2.5 ring-2 ring-[#831843]" />
-                </div>
-            </div>
-            <p className="text-4xl font-bold mt-2 text-pink-500">{alerts.social}</p>
-            <p className="text-xs text-slate-400 mt-1">Nouveaux messages</p>
-        </button>
+        <CompactTile
+            onClick={onClick}
+            icon={<MessageSquare className="h-5 w-5" />}
+            iconClass="text-pink-400 bg-pink-500/15 border-pink-500/30"
+            title="Messagerie"
+            subtitle={alerts.social > 0 ? `${alerts.social} non lu${alerts.social > 1 ? 's' : ''}` : 'Aucun message'}
+            alertCount={alerts.social}
+        />
     );
 };
 
@@ -362,35 +351,23 @@ const RetroPlanningTile = ({ onClick }: { onClick: () => void }) => {
     const alerts = useAlertCounts();
     const events = project.retroPlanning || [];
     const today = toLocalDateStr();
-    const upcoming = events
-        .filter(e => e.status !== 'DONE' && (e.endDate || e.startDate) >= today)
-        .sort((a, b) => a.startDate.localeCompare(b.startDate));
-    const nextEvent = upcoming[0];
+    const upcoming = events.filter(e => e.status !== 'DONE' && (e.endDate || e.startDate) >= today);
 
     return (
-        <button onClick={onClick} className={THEME_CLASSES.QUOTIDIEN}>
-            <div className="flex justify-between items-start">
-                <h3 className="text-lg font-semibold opacity-70">Rétro-Planning</h3>
-                <div className="relative">
-                    <CalendarClock className="h-6 w-6 text-amber-400 group-hover:scale-110 transition-transform" />
-                    <AlertBadge count={alerts.retroPlanning} size="md" className="absolute -top-2.5 -right-2.5 ring-2 ring-cinema-800" />
-                </div>
-            </div>
-            <p className="text-4xl font-bold mt-2 text-amber-400">{upcoming.length}</p>
-            <p className="text-xs text-slate-400 mt-1 truncate">
-                {nextEvent ? `À venir · ${nextEvent.title}` : 'Jalons à venir'}
-            </p>
-            {alerts.retroPlanning > 0 && (
-                <p className="text-xs text-red-400 font-semibold mt-1">
-                    {alerts.retroPlanning} point{alerts.retroPlanning > 1 ? 's' : ''} de vigilance
-                </p>
-            )}
-        </button>
+        <CompactTile
+            onClick={onClick}
+            icon={<CalendarClock className="h-5 w-5" />}
+            iconClass="text-amber-400 bg-amber-500/15 border-amber-500/30"
+            title="Rétro-Planning"
+            subtitle={`${upcoming.length} jalons à venir`}
+            alertCount={alerts.retroPlanning}
+            alertDetail={alerts.retroPlanning > 0 ? `${alerts.retroPlanning} point${alerts.retroPlanning > 1 ? 's' : ''} de vigilance` : undefined}
+        />
     );
 };
 
 const MyListsTile = ({ onClick }: { onClick: () => void }) => {
-    const { getUserTemplates, user } = useProject();
+    const { getUserTemplates } = useProject();
     const [count, setCount] = useState(0);
 
     useEffect(() => {
@@ -404,14 +381,13 @@ const MyListsTile = ({ onClick }: { onClick: () => void }) => {
     }, [getUserTemplates]);
 
     return (
-        <button onClick={onClick} className={THEME_CLASSES.COMPTE}>
-            <div className="flex justify-between items-start">
-                <h3 className="text-lg font-semibold opacity-70">Mes Listes</h3>
-                <ClipboardList className="h-6 w-6 text-emerald-400 group-hover:scale-110 transition-transform" />
-            </div>
-            <p className="text-4xl font-bold mt-2 text-emerald-400">{count}</p>
-            <p className="text-xs text-slate-400 mt-1">Listes enregistrées</p>
-        </button>
+        <CompactTile
+            onClick={onClick}
+            icon={<ClipboardList className="h-5 w-5" />}
+            iconClass="text-teal-400 bg-teal-500/15 border-teal-500/30"
+            title="Mes Listes"
+            subtitle={`${count} liste${count > 1 ? 's' : ''} enregistrée${count > 1 ? 's' : ''}`}
+        />
     );
 };
 
@@ -479,38 +455,23 @@ export const ProjectManager: React.FC<ProjectManagerProps> = ({
         return { ...next, resolvedReturnDate: returnDate || undefined };
     }, [logistics, todayIso, currentDept]);
 
-    const quickActions = useMemo(() => {
-        if (phase === 'PREP') {
-            return [
-                { id: 'retro-planning', label: 'Rétro-Planning', sub: 'Calendrier prépa', icon: CalendarClock, color: 'text-amber-400 bg-amber-500/15 border-amber-500/30' },
-                { id: 'pdt-manager', label: 'Grille PDT', sub: `${(project.pdtDays || []).filter(d => d.type === 'SHOOT').length || 0} j. tournage`, icon: CalendarRange, color: 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30' },
-                { id: 'logistics', label: 'Matériel', sub: 'Allers-retours', icon: Truck, color: 'text-sky-400 bg-sky-500/15 border-sky-500/30' },
-                { id: 'renforts', label: 'Renforts', sub: 'Équipe & 2nd Unit', icon: Users, color: 'text-indigo-400 bg-indigo-500/15 border-indigo-500/30' },
-            ];
-        }
-        if (phase === 'WRAP') {
-            return [
-                { id: 'local_marketplace', label: 'Ventes équipe', sub: 'Réemploi interne', icon: ShoppingBag, color: 'text-yellow-400 bg-yellow-500/15 border-yellow-500/30' },
-                { id: 'donations', label: 'Éco. Circulaire', sub: 'Dons & surplus', icon: Recycle, color: 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30' },
-                { id: 'expenses', label: 'Notes de Frais', sub: 'Justificatifs', icon: Receipt, color: 'text-purple-400 bg-purple-500/15 border-purple-500/30' },
-                { id: 'report', label: 'Rapport RSE+', sub: 'Bilan final', icon: FileText, color: 'text-sky-400 bg-sky-500/15 border-sky-500/30' },
-            ];
-        }
-        return [
-            { id: 'callsheets', label: 'Feuille de Service', sub: 'Call du jour', icon: FileText, color: 'text-blue-400 bg-blue-500/15 border-blue-500/30' },
-            { id: 'timesheet', label: 'Mes Heures', sub: 'Saisie rapide', icon: Clock, color: 'text-emerald-400 bg-emerald-500/15 border-emerald-500/30' },
-            { id: 'logistics', label: 'Matériel', sub: 'Allers-retours', icon: Truck, color: 'text-amber-400 bg-amber-500/15 border-amber-500/30' },
-            { id: 'renforts', label: 'Renforts', sub: 'Demandes', icon: Users, color: 'text-indigo-400 bg-indigo-500/15 border-indigo-500/30' },
-        ];
-    }, [phase, project.pdtDays]);
-
-    // --- Dashboard Order Logic ---
+    // --- Dashboard Order Logic (single compact grid, no duplicate quick-actions row) ---
     const allWidgets = [
-        'orders', // Added
         'retro-planning',
-        'inventory', 'callsheets', 'timesheet', 'renforts', 'logistics',
-        'catering', 'energy', 'expenses', 'team', 'buyback', 'social',
-        'my-lists' // Added
+        'pdt-manager',
+        'logistics',
+        'renforts',
+        'team',
+        'my-lists',
+        'social',
+        'orders',
+        'inventory',
+        'callsheets',
+        'timesheet',
+        'catering',
+        'energy',
+        'expenses',
+        'buyback',
     ];
 
     // Default order
@@ -555,6 +516,7 @@ export const ProjectManager: React.FC<ProjectManagerProps> = ({
         const features = project?.features;
         if (id === 'orders' && features?.['orders'] === false) return null;
         if (id === 'retro-planning' && features?.['retro-planning'] === false) return null;
+        if (id === 'pdt-manager' && features?.['pdt-manager'] === false) return null;
         if (id === 'inventory' && features?.['inventory'] === false) return null;
         if (id === 'callsheets' && features?.['callsheets'] === false) return null;
         if (id === 'timesheet' && features?.['timesheet'] === false) return null;
@@ -575,6 +537,7 @@ export const ProjectManager: React.FC<ProjectManagerProps> = ({
         switch (id) {
             case 'orders': return <OrdersWidget onClick={() => setActiveTab('orders')} />;
             case 'retro-planning': return <RetroPlanningTile onClick={() => setActiveTab('retro-planning')} />;
+            case 'pdt-manager': return <PDTWidget onClick={() => setActiveTab('pdt-manager')} />;
             case 'inventory': return <InventoryWidget onClick={() => setActiveTab('inventory')} />;
             case 'callsheets': return <CallSheetWidget onClick={() => setActiveTab('callsheets')} />;
             case 'timesheet': return <HoursWidget onClick={() => setActiveTab('timesheet')} />;
@@ -811,31 +774,7 @@ export const ProjectManager: React.FC<ProjectManagerProps> = ({
                 </div>
             )}
 
-            {/* BLOC 3: 4 ACTIONS RAPIDES */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                {quickActions.map((act) => {
-                    const Icon = act.icon;
-                    const badge = alerts.byTab[act.id] || 0;
-                    return (
-                        <button
-                            key={act.id}
-                            onClick={() => setActiveTab(act.id)}
-                            className="relative flex items-center gap-3 p-3.5 rounded-xl bg-cinema-800 hover:bg-cinema-700/80 border border-cinema-700 hover:border-slate-500 transition-all text-left group"
-                        >
-                            <div className={`p-2.5 rounded-lg border shrink-0 ${act.color}`}>
-                                <Icon className="h-5 w-5" />
-                            </div>
-                            <div className="min-w-0">
-                                <div className="text-sm font-bold text-white truncate">{act.label}</div>
-                                <div className="text-[11px] text-slate-400 truncate">{act.sub}</div>
-                            </div>
-                            <AlertBadge count={badge} size="sm" className="absolute top-2 right-2" />
-                        </button>
-                    );
-                })}
-            </div>
-
-            {/* BLOC 4: Draggable Grid (Filtered in Essential Mode, Full in Complete Mode) */}
+            {/* BLOC 3: Compact Draggable Grid (Unified small tiles — Filtered in Essential, Full in Complete) */}
             <DndContext
                 sensors={sensors}
                 collisionDetection={closestCenter}
@@ -845,7 +784,7 @@ export const ProjectManager: React.FC<ProjectManagerProps> = ({
                     items={displayedWidgetIds}
                     strategy={rectSortingStrategy}
                 >
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                         {displayedWidgetIds.map((id) => {
                             const widget = renderWidget(id);
                             if (!widget) return null;
