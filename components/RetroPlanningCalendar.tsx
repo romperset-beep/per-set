@@ -29,10 +29,12 @@ import { useProject } from '../context/ProjectContext';
 import { useLogistics } from '../context/LogisticsContext';
 import {
   Department,
+  LogisticsRequest,
   RetroPlanningCategory,
   RetroPlanningEvent,
   RetroPlanningStatus,
 } from '../types';
+import { getLogisticsTypeLabel } from '../utils/calendarExport';
 import {
   ASTERIX_RETRO_PLANNING_V1,
   ASTERIX_RETRO_PLANNING_VERSION,
@@ -410,10 +412,20 @@ export const RetroPlanningCalendar: React.FC = () => {
     return map;
   }, [project.pdtDays]);
 
+  // Real material transports only (exclude 'usage' / on-site tests without transport, and CANCELLED)
   const logisticsByDate = useMemo(() => {
-    const map: Record<string, number> = {};
+    const map: Record<string, Array<{ req: LogisticsRequest; isReturnLeg?: boolean }>> = {};
     (logistics || []).forEach((r) => {
-      if (r.date) map[r.date] = (map[r.date] || 0) + 1;
+      if (!r.date || r.type === 'usage' || r.status === 'CANCELLED') return;
+      if (!map[r.date]) map[r.date] = [];
+      map[r.date].push({ req: r });
+      if (r.type === 'roundtrip' && r.returnDate && r.returnDate !== r.date) {
+        if (!map[r.returnDate]) map[r.returnDate] = [];
+        map[r.returnDate].push({ req: r, isReturnLeg: true });
+      }
+    });
+    Object.values(map).forEach((list) => {
+      list.sort((a, b) => (a.req.time || '').localeCompare(b.req.time || ''));
     });
     return map;
   }, [logistics]);
@@ -447,8 +459,22 @@ export const RetroPlanningCalendar: React.FC = () => {
     return weeks;
   }, [currentMonth]);
 
-  const getEventsForDate = (iso: string) =>
-    filteredEvents.filter((ev) => ev.startDate <= iso && (ev.endDate || ev.startDate) >= iso);
+  const getEventsForDate = (iso: string) => {
+    const [y, m, d] = iso.split('-').map(Number);
+    const dow = new Date(y, m - 1, d).getDay();
+    const isWeekend = dow === 0 || dow === 6;
+    const isPdtShoot = pdtByDate[iso]?.type === 'SHOOT';
+
+    return filteredEvents.filter((ev) => {
+      const end = ev.endDate || ev.startDate;
+      if (!(ev.startDate <= iso && end >= iso)) return false;
+      // Skip non-working weekends in the middle of multi-day camera/tech tests (e.g., 2-week Vantage tests)
+      if (isWeekend && !isPdtShoot && ev.category === 'ESSAIS' && iso > ev.startDate && iso < end) {
+        return false;
+      }
+      return true;
+    });
+  };
 
   const selectedDayEvents = useMemo(
     () => getEventsForDate(selectedDay),
@@ -512,6 +538,12 @@ export const RetroPlanningCalendar: React.FC = () => {
       return;
     }
     const safeEnd = formEndDate && formEndDate >= formStartDate ? formEndDate : formStartDate;
+    const existingEvent = editingEventId ? events.find((e) => e.id === editingEventId) : undefined;
+    const trimmedAlert = formAlertNote.trim();
+    const preservedResolved =
+      trimmedAlert &&
+      existingEvent?.alertResolved === true &&
+      (existingEvent.alertNote || '').trim() === trimmedAlert;
 
     const payload: RetroPlanningEvent = {
       id: editingEventId || `retro_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -525,9 +557,10 @@ export const RetroPlanningCalendar: React.FC = () => {
       participants: formParticipants.trim() || undefined,
       description: formDescription.trim() || undefined,
       status: formStatus,
-      alertNote: formAlertNote.trim() || undefined,
-      alertResolved: formAlertNote.trim() ? false : undefined,
+      alertNote: trimmedAlert || undefined,
+      alertResolved: trimmedAlert ? Boolean(preservedResolved) : undefined,
       cameraFocus: formCameraFocus,
+      version: existingEvent?.version,
     };
 
     const next = editingEventId
@@ -1061,7 +1094,8 @@ export const RetroPlanningCalendar: React.FC = () => {
                     {week.map((cell, dayIdx) => {
                       const dayEvents = getEventsForDate(cell.iso);
                       const pdtDay = showPdtOverlay ? pdtByDate[cell.iso] : undefined;
-                      const logCount = showLogisticsOverlay ? logisticsByDate[cell.iso] || 0 : 0;
+                      const dayTransports = showLogisticsOverlay ? logisticsByDate[cell.iso] || [] : [];
+                      const logCount = dayTransports.length;
                       const isToday = cell.iso === todayIso;
                       const isSelected = cell.iso === selectedDay;
                       const isWeekend = dayIdx >= 5;
@@ -1112,7 +1146,12 @@ export const RetroPlanningCalendar: React.FC = () => {
                               {logCount > 0 && (
                                 <span
                                   className="hidden sm:inline-flex items-center gap-0.5 text-[9px] font-bold px-1 py-0.5 rounded bg-amber-500/20 text-amber-300"
-                                  title={`${logCount} transport(s) matériel`}
+                                  title={dayTransports
+                                    .map(({ req, isReturnLeg }) => {
+                                      const lbl = isReturnLeg ? 'Retour' : getLogisticsTypeLabel(req.type);
+                                      return `${req.time ? `${req.time} ` : ''}${lbl}${req.location ? ` · ${req.location}` : ''}`;
+                                    })
+                                    .join('\n')}
                                 >
                                   <Truck className="h-2.5 w-2.5" />
                                   {logCount}
@@ -1189,6 +1228,15 @@ export const RetroPlanningCalendar: React.FC = () => {
                                 J{pdtDay.dayNumber}
                               </span>
                             )}
+                            {logCount > 0 && (
+                              <span
+                                className="inline-flex items-center gap-0.5 text-[8px] leading-none font-bold px-1 py-0.5 rounded bg-amber-500/20 text-amber-300"
+                                title={`${logCount} transport(s) matériel`}
+                              >
+                                <Truck className="h-2.5 w-2.5" />
+                                {logCount}
+                              </span>
+                            )}
                           </div>
                         </div>
                       );
@@ -1224,6 +1272,11 @@ export const RetroPlanningCalendar: React.FC = () => {
                     </span>
                   )}
                   <span>• {selectedDayEvents.length} événement{selectedDayEvents.length > 1 ? 's' : ''}</span>
+                  {showLogisticsOverlay && (logisticsByDate[selectedDay]?.length || 0) > 0 && (
+                    <span className="text-amber-300 font-semibold">
+                      • {logisticsByDate[selectedDay].length} transport{logisticsByDate[selectedDay].length > 1 ? 's' : ''} matériel
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -1235,6 +1288,40 @@ export const RetroPlanningCalendar: React.FC = () => {
                 Ajouter ce jour
               </button>
             </div>
+
+            {showLogisticsOverlay && (logisticsByDate[selectedDay]?.length || 0) > 0 && (
+              <div className="space-y-2">
+                {logisticsByDate[selectedDay].map(({ req, isReturnLeg }, idx) => (
+                  <div
+                    key={`${req.id}_${isReturnLeg ? 'ret' : 'go'}_${idx}`}
+                    className="p-3 rounded-xl border bg-amber-500/10 border-amber-500/35 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0 flex flex-wrap items-center gap-2 text-xs">
+                      <Truck className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+                      {req.time && (
+                        <span className="font-mono font-bold px-1.5 py-0.5 rounded bg-cinema-900/80 text-amber-300 border border-cinema-700">
+                          {req.time}
+                        </span>
+                      )}
+                      <span className="font-bold text-amber-200">
+                        {isReturnLeg ? 'Retour matériel' : getLogisticsTypeLabel(req.type)}
+                      </span>
+                      {req.location && (
+                        <span className="text-white font-semibold truncate">· {req.location}</span>
+                      )}
+                      {req.description && (
+                        <span className="text-slate-300">— {req.description}</span>
+                      )}
+                    </div>
+                    {req.department && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-cinema-900/80 text-slate-300 border border-cinema-700">
+                        {req.department}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
 
             {selectedDayEvents.length === 0 ? (
               <p className="text-xs text-slate-500 italic py-2">
